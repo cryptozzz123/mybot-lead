@@ -1,0 +1,967 @@
+require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const {
+  Client, GatewayIntentBits, Events, MessageFlags, ActivityType, ComponentType, PermissionFlagsBits,
+  ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SeparatorSpacingSize,
+  MediaGalleryBuilder, MediaGalleryItemBuilder, SectionBuilder, ThumbnailBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+} = require('discord.js');
+
+// Only the Guilds intent is needed: everything runs on slash commands and buttons.
+const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+
+const startTime = Date.now();
+const V2 = MessageFlags.IsComponentsV2;
+const EPHEMERAL = MessageFlags.Ephemeral;
+const NO_PINGS = { parse: [] };
+const UA = { 'User-Agent': 'WEAO-3PService' };
+
+// ============================================================
+//  Storage (JSON files next to this script)
+// ============================================================
+
+function store(file, fallback) {
+  const p = path.join(__dirname, file);
+  let data;
+  try { data = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { data = fallback; }
+  const save = () => {
+    try { fs.writeFileSync(p, JSON.stringify(data, null, 2)); }
+    catch (e) { console.error(`Could not save ${file}:`, e.message); }
+  };
+  return { data, save };
+}
+
+const warnings = store('warnings.json', {});
+const giveaways = store('giveaways.json', {});
+const polls = store('polls.json', {});
+
+// Drop finished giveaways after a week and old polls after a month.
+(function prune() {
+  const now = Date.now();
+  for (const [id, g] of Object.entries(giveaways.data)) if (g.ended && now - g.endsAt > 7 * 864e5) delete giveaways.data[id];
+  for (const [id, p] of Object.entries(polls.data)) if (now - (p.createdAt ?? now) > 30 * 864e5) delete polls.data[id];
+  giveaways.save(); polls.save();
+})();
+
+// ============================================================
+//  UI kit
+// ============================================================
+
+const TAG_ICON = {
+  Utility: '⚙️', 'Server info': '🏠', 'User info': '👤', Avatar: '🖼️', 'Bot info': '🤖',
+  Roblox: '🎮', 'Exploit status': '📡', Exploits: '📡', Poll: '📊', Giveaway: '🎁',
+  'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
+  Help: '📖', Error: '⚠️', Confirmation: '❓',
+};
+
+const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
+const sep = () => new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true);
+
+function toButton(b) {
+  const btn = new ButtonBuilder().setLabel(b.label);
+  if (b.emoji) btn.setEmoji(b.emoji);
+  if (b.url) return btn.setStyle(ButtonStyle.Link).setURL(b.url);
+  return btn.setStyle(b.style ?? ButtonStyle.Secondary).setCustomId(b.id).setDisabled(!!b.disabled);
+}
+
+// No accent color is set on purpose, so containers render without a side stripe.
+// Layout: tag, image, heading + description, blocks, fields, buttons, footer. Dividers between groups.
+function card({ tag, title, body, thumb, image, blocks, fields, buttons, rows, footer }) {
+  const c = new ContainerBuilder();
+  if (tag) c.addTextDisplayComponents(text(`-# ${TAG_ICON[tag] ?? '•'} ${tag.toUpperCase()}`));
+  if (image) {
+    c.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(image)));
+    c.addSeparatorComponents(sep());
+  }
+  const head = [title && `## ${title}`, body].filter(Boolean).join('\n');
+  if (thumb && head) {
+    c.addSectionComponents(
+      new SectionBuilder().addTextDisplayComponents(text(head)).setThumbnailAccessory(new ThumbnailBuilder().setURL(thumb))
+    );
+  } else if (head) {
+    c.addTextDisplayComponents(text(head));
+  }
+  for (const b of blocks ?? []) {
+    c.addSeparatorComponents(sep());
+    c.addTextDisplayComponents(text(b));
+  }
+  if (fields?.length) {
+    c.addSeparatorComponents(sep());
+    c.addTextDisplayComponents(text(fields.map(([k, v]) => `▸ **${k}:** ${v ?? 'N/A'}`).join('\n')));
+  }
+  const allRows = (rows ?? (buttons ? [buttons] : [])).filter(r => r?.length).slice(0, 5);
+  if (allRows.length) {
+    c.addSeparatorComponents(sep());
+    for (const r of allRows) {
+      c.addActionRowComponents(new ActionRowBuilder().addComponents(r.slice(0, 5).map(toButton)));
+    }
+  }
+  if (footer) {
+    c.addSeparatorComponents(sep());
+    c.addTextDisplayComponents(text(`-# ${footer}`));
+  }
+  return c;
+}
+
+const errCard = (msg) => card({ tag: 'Error', title: 'Something went wrong', body: msg });
+
+// ============================================================
+//  Helpers
+// ============================================================
+
+const ts = (ms, style = 'R') => `<t:${Math.floor(ms / 1000)}:${style}>`;
+const code = (s) => `\`${s}\``;
+const clip = (s, max) => (String(s).length > max ? `${String(s).slice(0, max - 1)}…` : String(s));
+const newId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+const bar = (value, total, size = 12) => {
+  const filled = total ? Math.round((value / total) * size) : 0;
+  return '▰'.repeat(filled) + '▱'.repeat(size - filled);
+};
+const latencyIcon = (ms) => (ms < 150 ? '🟢' : ms < 400 ? '🟡' : '🔴');
+
+function fmtDuration(ms) {
+  const s = Math.floor(ms / 1000) % 60;
+  const m = Math.floor(ms / 60000) % 60;
+  const h = Math.floor(ms / 3600000) % 24;
+  const d = Math.floor(ms / 86400000);
+  return [d && `${d}d`, (d || h) && `${h}h`, (d || h || m) && `${m}m`, `${s}s`].filter(Boolean).join(' ');
+}
+
+// "90", "30s", "10m", "2h", "1d", "1h30m" -> milliseconds (null if invalid).
+function parseDuration(input) {
+  if (input == null) return null;
+  const s = String(input).trim().toLowerCase();
+  if (s === 'off') return 0;
+  if (/^\d+$/.test(s)) return Number(s) * 1000;
+  const re = /(\d+)\s*(d|h|m|s)/g;
+  const parts = [...s.matchAll(re)];
+  if (!parts.length || s.replace(re, '').replace(/\s+/g, '')) return null;
+  const unit = { d: 864e5, h: 36e5, m: 6e4, s: 1e3 };
+  return parts.reduce((sum, p) => sum + Number(p[1]) * unit[p[2]], 0);
+}
+
+// Reply, edit or follow up depending on the interaction state.
+function send(i, c, { ephemeral = false } = {}) {
+  const base = { components: [c], allowedMentions: NO_PINGS };
+  if (i.deferred && !i.replied) return i.editReply({ ...base, flags: V2 });
+  const flags = ephemeral ? V2 | EPHEMERAL : V2;
+  if (i.replied || i.deferred) return i.followUp({ ...base, flags });
+  return i.reply({ ...base, flags });
+}
+
+const fail = (i, msg) => send(i, errCard(msg), { ephemeral: true });
+
+async function getJSON(url, headers = {}) {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+  if (res.status === 429) { const e = new Error('rate_limited'); e.code = 429; throw e; }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// WEAO wrapper that only ever throws user-friendly messages.
+async function weao(endpoint) {
+  try { return await getJSON(`https://weao.xyz/api${endpoint}`, UA); }
+  catch (e) { throw new Error(e.code === 429 ? 'Rate limited, try again in a bit.' : 'Could not reach the WEAO API.'); }
+}
+
+// Sanity and role-hierarchy checks shared by every moderation action on a member.
+async function modGuard(i, member, { action }) {
+  if (!member) return 'That user is not in this server.';
+  if (member.id === i.user.id) return `You can't ${action} yourself.`;
+  if (member.id === client.user.id) return `I can't ${action} myself.`;
+  if (member.id === i.guild.ownerId) return `You can't ${action} the server owner.`;
+  const me = await i.guild.members.fetchMe();
+  if (member.roles.highest.position >= me.roles.highest.position) return `My highest role isn't above theirs, so I can't ${action} them.`;
+  if (i.user.id !== i.guild.ownerId && member.roles.highest.position >= i.member.roles.highest.position) return 'Their highest role is equal to or above yours.';
+  return null;
+}
+
+// Ephemeral Confirm / Cancel prompt. Resolves true only if the invoker confirms.
+async function confirm(i, { title, body, label = 'Confirm' }) {
+  await i.reply({
+    components: [card({
+      tag: 'Confirmation', title, body, footer: 'This prompt expires in 30 seconds',
+      rows: [[
+        { label, id: `c:${i.id}:y`, style: ButtonStyle.Danger },
+        { label: 'Cancel', id: `c:${i.id}:n`, style: ButtonStyle.Secondary },
+      ]],
+    })],
+    flags: V2 | EPHEMERAL,
+    allowedMentions: NO_PINGS,
+  });
+  const msg = await i.fetchReply();
+  try {
+    const b = await msg.awaitMessageComponent({
+      componentType: ComponentType.Button,
+      filter: (x) => x.user.id === i.user.id && x.customId.startsWith(`c:${i.id}:`),
+      time: 30000,
+    });
+    const yes = b.customId.endsWith(':y');
+    await b.update({ components: [card({ tag: 'Confirmation', title: yes ? 'Confirmed' : 'Cancelled' })], flags: V2 });
+    return yes;
+  } catch {
+    await i.editReply({ components: [card({ tag: 'Confirmation', title: 'Timed out', body: 'Nothing was changed.' })], flags: V2 }).catch(() => {});
+    return false;
+  }
+}
+
+// Best-effort DM to the affected user.
+async function notify(user, guild, title, fields) {
+  try {
+    await user.send({
+      components: [card({ tag: 'Moderation', title, body: `Server: **${guild.name}**`, thumb: guild.iconURL({ size: 128 }) ?? undefined, fields })],
+      flags: V2,
+    });
+  } catch { /* DMs closed */ }
+}
+
+// ============================================================
+//  Card builders (shared by commands and refresh buttons)
+// ============================================================
+
+function statusOf(d) {
+  if (!d.updateStatus) return { icon: '🔴', label: 'Outdated' };
+  if (d.detected) return { icon: '🟡', label: 'Updated, but detected' };
+  return { icon: '🟢', label: 'Online and undetected' };
+}
+
+async function buildCheck(exploit) {
+  const d = await weao(`/status/exploits/${encodeURIComponent(exploit)}`);
+  if (!d || d.error) throw new Error(`No data found for **${exploit}**.`);
+  const st = statusOf(d);
+  const meter = (v) => (v !== undefined && v !== null ? `${bar(Number(v), 100, 10)} ${code(`${v}%`)}` : 'N/A');
+  const yn = (v) => (v === true ? '✅ Yes' : v === false ? '❌ No' : 'N/A');
+  return card({
+    tag: 'Exploit status',
+    title: d.title ?? exploit,
+    body: `${st.icon} **${st.label}**\n${d.updateStatus ? 'Working on the latest Roblox version.' : 'Not updated for the latest Roblox version.'}`,
+    fields: [
+      ['Detection', d.detected ? '🟡 Detected' : '🟢 Undetected'],
+      ['Pricing', d.free ? 'Free' : 'Paid'],
+      ['sUNC', meter(d.suncPercentage)],
+      ['UNC', meter(d.uncPercentage)],
+      ['Raknet', yn(d.raknet)],
+      ['Decompiler', yn(d.decompiler)],
+      ['Version', code(d.version ?? 'N/A')],
+      ['Platform', d.platform ?? 'N/A'],
+    ],
+    rows: [[
+      { label: 'Refresh', emoji: '🔄', id: `r:check:${exploit}`, style: ButtonStyle.Primary },
+      { label: 'WEAO', url: 'https://weao.xyz' },
+    ]],
+    footer: `Powered by WEAO · checked just now`,
+  });
+}
+
+async function buildRobloxVersion() {
+  const d = await weao('/robloxversion');
+  return card({
+    tag: 'Roblox',
+    title: 'Current Roblox version',
+    body: code(d.version ?? 'N/A'),
+    fields: [['Updated', d.updatedDate ?? 'N/A']],
+    rows: [[
+      { label: 'Refresh', emoji: '🔄', id: 'r:rv', style: ButtonStyle.Primary },
+      { label: 'WEAO', url: 'https://weao.xyz' },
+    ]],
+    footer: 'Powered by WEAO',
+  });
+}
+
+async function buildExploits(platform = 'all') {
+  const data = await weao('/status/exploits');
+  const all = Array.isArray(data) ? data : Object.values(data ?? {});
+  const list = all.filter(e => e?.title && (platform === 'all' || String(e.platform ?? '').toLowerCase().includes(platform.toLowerCase())));
+  if (!list.length) throw new Error(`No exploits found for **${platform}**.`);
+  const line = (e) => `**${e.title}** · ${e.free ? 'Free' : 'Paid'}${e.platform ? ` · ${e.platform}` : ''}`;
+  const groups = [
+    ['🟢 Online and undetected', list.filter(e => e.updateStatus && !e.detected)],
+    ['🟡 Updated, but detected', list.filter(e => e.updateStatus && e.detected)],
+    ['🔴 Outdated', list.filter(e => !e.updateStatus)],
+  ].filter(([, l]) => l.length);
+  return card({
+    tag: 'Exploits',
+    title: platform === 'all' ? 'All executors' : `${platform} executors`,
+    body: `${list.length} tracked · ${groups.map(([h, l]) => `${h.split(' ')[0]} ${l.length}`).join('  ')}`,
+    blocks: groups.map(([h, l]) => `**${h}** (${l.length})\n${clip(l.map(line).join('\n'), 1100)}`),
+    rows: [[
+      { label: 'Refresh', emoji: '🔄', id: `r:ex:${platform}`, style: ButtonStyle.Primary },
+      { label: 'WEAO', url: 'https://weao.xyz' },
+    ]],
+    footer: 'Powered by WEAO · use /check for full details on one',
+  });
+}
+
+const ANIMALS = {
+  cat: { title: 'Random cat', footer: 'thecatapi.com', get: async () => (await getJSON('https://api.thecatapi.com/v1/images/search'))[0].url },
+  dog: { title: 'Random dog', footer: 'dog.ceo', get: async () => (await getJSON('https://dog.ceo/api/breeds/image/random')).message },
+  rat: { title: 'Random rat', footer: 'bigrat.monster', get: async () => `https://bigrat.monster${(await getJSON('https://bigrat.monster/media')).path}` },
+};
+
+async function buildAnimal(kind) {
+  const a = ANIMALS[kind];
+  let url;
+  try { url = await a.get(); } catch { throw new Error(`Could not fetch a ${kind} right now.`); }
+  return card({
+    tag: 'Animals', title: a.title, image: url, footer: a.footer,
+    rows: [[
+      { label: 'Another one', emoji: '🔁', id: `r:an:${kind}`, style: ButtonStyle.Primary },
+      { label: 'Open image', url },
+    ]],
+  });
+}
+
+function buildBotInfo() {
+  return card({
+    tag: 'Bot info',
+    title: client.user.username,
+    thumb: client.user.displayAvatarURL({ size: 256 }),
+    body: 'Roblox executor status, moderation and community tools.',
+    fields: [
+      ['Servers', code(client.guilds.cache.size)],
+      ['Commands', code(Object.keys(commands).length)],
+      ['Uptime', code(fmtDuration(Date.now() - startTime))],
+      ['Gateway ping', `${latencyIcon(client.ws.ping)} ${code(`${Math.round(client.ws.ping)}ms`)}`],
+      ['Memory', code(`${(process.memoryUsage().rss / 1048576).toFixed(1)} MB`)],
+      ['Runtime', `${code('discord.js v14')} on ${code(process.version)}`],
+    ],
+    rows: [[{ label: 'Refresh', emoji: '🔄', id: 'r:bot', style: ButtonStyle.Primary }]],
+    footer: `ID: ${client.user.id}`,
+  });
+}
+
+// ---------- help ----------
+
+const HELP = {
+  utility: ['⚙️ Utility', [
+    ['/ping', 'Bot and gateway latency'], ['/server', 'Server overview'], ['/userinfo', 'Profile of a member'],
+    ['/avatar', 'Full-size avatar with download links'], ['/botinfo', 'Bot stats'], ['/uptime', 'How long the bot has been up'],
+    ['/help', 'This menu'],
+  ]],
+  roblox: ['🎮 Roblox', [
+    ['/check', 'Full status report for one exploit'], ['/exploits', 'Status overview of every tracked exploit'],
+    ['/roblox-version', 'Current Roblox version hash'],
+  ]],
+  community: ['🎉 Community', [
+    ['/poll', 'Live poll with vote buttons'], ['/giveaway', 'Giveaway with an Enter button'],
+    ['/cat', 'Random cat'], ['/dog', 'Random dog'], ['/rat', 'Random rat'],
+  ]],
+  moderation: ['🛡️ Moderation', [
+    ['/warn', 'Warn a member (they get a DM)'], ['/warnings', 'Paged warning history'], ['/clearwarnings', 'Wipe a member\'s warnings'],
+    ['/timeout', 'Timeout with durations like 10m or 2h'], ['/kick', 'Kick a member'], ['/ban', 'Ban with optional message cleanup'],
+    ['/unban', 'Unban by user ID'], ['/ghost', 'Strip every role from a member'], ['/purge', 'Bulk delete, optionally from one user'],
+    ['/lock', 'Lock this channel'], ['/unlock', 'Unlock this channel'], ['/slowmode', 'Set slowmode'], ['/announce', 'Post an announcement'],
+  ]],
+};
+
+function buildHelp(cat = 'overview') {
+  const blocks = cat === 'overview'
+    ? Object.values(HELP).map(([name, cmds]) => `**${name}** · ${cmds.length} commands\n-# ${cmds.slice(0, 4).map(c => c[0]).join('  ')}${cmds.length > 4 ? '  …' : ''}`)
+    : [HELP[cat][1].map(([c, d]) => `**${c}**  ${d}`).join('\n')];
+  const buttons = [
+    { label: 'Overview', id: 'help:overview', style: cat === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary },
+    ...Object.entries(HELP).map(([key, [name]]) => ({
+      label: name.split(' ')[1], emoji: name.split(' ')[0], id: `help:${key}`,
+      style: cat === key ? ButtonStyle.Primary : ButtonStyle.Secondary,
+    })),
+  ];
+  return card({
+    tag: 'Help',
+    title: cat === 'overview' ? 'Command guide' : HELP[cat][0],
+    body: cat === 'overview' ? 'Pick a category below to see what each command does.' : undefined,
+    blocks,
+    rows: [buttons],
+    footer: 'Moderation commands only show for members with the right permissions',
+  });
+}
+
+// ---------- warnings ----------
+
+const warnKey = (guildId, userId) => `${guildId}:${userId}`;
+const WARN_PER_PAGE = 5;
+
+function buildWarnings(guildId, user, ownerId, page = 0) {
+  const list = (warnings.data[warnKey(guildId, user.id)] ?? []).slice().reverse();
+  if (!list.length) {
+    return card({ tag: 'Moderation', title: `Warnings for ${user.username}`, body: '✨ Clean record. No warnings on file.', thumb: user.displayAvatarURL({ size: 128 }) });
+  }
+  const pages = Math.ceil(list.length / WARN_PER_PAGE);
+  page = Math.min(Math.max(page, 0), pages - 1);
+  const slice = list.slice(page * WARN_PER_PAGE, (page + 1) * WARN_PER_PAGE);
+  const lines = slice.map((w, n) => `**#${list.length - (page * WARN_PER_PAGE + n)}** ${w.reason}\n-# by ${w.by} · ${ts(w.at)}`);
+  return card({
+    tag: 'Moderation',
+    title: `Warnings for ${user.username}`,
+    thumb: user.displayAvatarURL({ size: 128 }),
+    body: `${code(list.length)} total, newest first`,
+    blocks: [lines.join('\n\n')],
+    rows: pages > 1 ? [[
+      { label: 'Previous', emoji: '◀️', id: `wp:${user.id}:${page - 1}:${ownerId}`, disabled: page === 0 },
+      { label: `Page ${page + 1} / ${pages}`, id: 'noop', disabled: true },
+      { label: 'Next', emoji: '▶️', id: `wp:${user.id}:${page + 1}:${ownerId}`, disabled: page >= pages - 1 },
+    ]] : undefined,
+  });
+}
+
+// ---------- polls ----------
+
+function renderPoll(p) {
+  const votes = Object.values(p.votes);
+  const total = votes.length;
+  const counts = p.options.map((_, n) => votes.filter(v => v === n).length);
+  const top = Math.max(...counts);
+  const lines = p.options.map((o, n) => {
+    const lead = p.ended && total && counts[n] === top ? '🏆 ' : '';
+    return `${lead}**${n + 1}. ${o}**\n${bar(counts[n], total)} ${code(counts[n])} · ${total ? Math.round((counts[n] / total) * 100) : 0}%`;
+  });
+  return card({
+    tag: 'Poll',
+    title: p.question,
+    body: p.ended ? '🔒 This poll is closed.' : 'Tap an option to vote. Tap it again to remove your vote.',
+    blocks: [lines.join('\n\n')],
+    rows: [
+      p.options.map((o, n) => ({ label: `${n + 1}. ${clip(o, 24)}`, id: `poll:v:${p.id}:${n}`, disabled: p.ended })),
+      p.ended ? [] : [{ label: 'End poll', emoji: '🔒', id: `poll:end:${p.id}`, style: ButtonStyle.Danger }],
+    ],
+    footer: `${total} vote${total === 1 ? '' : 's'} · started by ${p.authorName}`,
+  });
+}
+
+// ---------- giveaways ----------
+
+const timers = new Map();
+
+function renderGiveaway(g) {
+  if (g.ended) {
+    const won = g.winnerIds?.length ? g.winnerIds.map(id => `<@${id}>`).join(', ') : 'No valid entries';
+    return card({
+      tag: 'Giveaway ended',
+      title: `🏆 ${g.prize}`,
+      fields: [[g.winnerIds?.length > 1 ? 'Winners' : 'Winner', won], ['Entries', code(g.entries.length)], ['Hosted by', `<@${g.hostId}>`]],
+      rows: [[{ label: 'Giveaway ended', id: 'noop', disabled: true }]],
+    });
+  }
+  return card({
+    tag: 'Giveaway',
+    title: `🎁 ${g.prize}`,
+    body: 'Press the button below to enter. Press it again to leave.',
+    fields: [
+      ['Ends', `${ts(g.endsAt)} (${ts(g.endsAt, 'f')})`],
+      ['Winners', code(g.winners)],
+      ['Entries', code(g.entries.length)],
+      ['Hosted by', `<@${g.hostId}>`],
+    ],
+    rows: [[{ label: `Enter (${g.entries.length})`, emoji: '🎉', id: `gw:${g.id}`, style: ButtonStyle.Success }]],
+  });
+}
+
+function schedule(id) {
+  const g = giveaways.data[id];
+  if (!g || g.ended) return;
+  const left = g.endsAt - Date.now();
+  if (left <= 0) return void endGiveaway(id);
+  clearTimeout(timers.get(id));
+  timers.set(id, setTimeout(() => schedule(id), Math.min(left, 2 ** 31 - 1)));
+}
+
+async function endGiveaway(id) {
+  const g = giveaways.data[id];
+  if (!g || g.ended) return;
+  const pool = [...g.entries];
+  for (let n = pool.length - 1; n > 0; n--) { const k = Math.floor(Math.random() * (n + 1)); [pool[n], pool[k]] = [pool[k], pool[n]]; }
+  g.winnerIds = pool.slice(0, g.winners);
+  g.ended = true;
+  timers.delete(id);
+  giveaways.save();
+  try {
+    const channel = await client.channels.fetch(g.channelId);
+    const msg = await channel.messages.fetch(g.messageId);
+    await msg.edit({ components: [renderGiveaway(g)], flags: V2, allowedMentions: NO_PINGS });
+    const list = g.winnerIds.map(u => `<@${u}>`).join(', ');
+    await channel.send({
+      components: [card({
+        tag: 'Giveaway ended',
+        title: g.winnerIds.length ? '🎉 We have a winner' : 'No winner',
+        body: g.winnerIds.length ? `Congrats ${list}, you won **${g.prize}**.` : `Nobody entered the giveaway for **${g.prize}**.`,
+        rows: [[{ label: 'Jump to giveaway', url: msg.url }]],
+      })],
+      flags: V2,
+      allowedMentions: { users: g.winnerIds },
+    });
+  } catch (err) { console.error('Giveaway end error:', err); }
+}
+
+// ============================================================
+//  Presence
+// ============================================================
+
+let statusIndex = 0;
+const rotatePresence = () => {
+  const n = client.guilds.cache.size;
+  const list = [
+    { type: ActivityType.Playing, name: `/check | ${n} servers` },
+    { type: ActivityType.Watching, name: 'Roblox updates | /roblox-version' },
+    { type: ActivityType.Listening, name: '/help' },
+  ];
+  client.user.setActivity(list[statusIndex++ % list.length]);
+};
+
+client.once(Events.ClientReady, (c) => {
+  console.log(`Online as ${c.user.tag} | ${c.guilds.cache.size} servers`);
+  rotatePresence();
+  setInterval(rotatePresence, 30000);
+  for (const id of Object.keys(giveaways.data)) schedule(id);
+});
+
+// ============================================================
+//  Commands
+// ============================================================
+
+const commands = {
+  // ===== Utility =====
+  async ping(i) {
+    const t0 = Date.now();
+    await i.deferReply();
+    const rt = Date.now() - t0;
+    const gw = Math.round(client.ws.ping);
+    return send(i, card({
+      tag: 'Utility',
+      title: '🏓 Pong',
+      fields: [
+        ['Round trip', `${latencyIcon(rt)} ${code(`${rt}ms`)}`],
+        ['Gateway', `${latencyIcon(gw)} ${code(`${gw}ms`)}`],
+      ],
+    }));
+  },
+
+  async server(i) {
+    const g = i.guild;
+    const owner = await g.fetchOwner().catch(() => null);
+    const ch = g.channels.cache;
+    return send(i, card({
+      tag: 'Server info',
+      title: g.name,
+      thumb: g.iconURL({ size: 256 }) ?? undefined,
+      image: g.bannerURL({ size: 1024 }) ?? undefined,
+      body: g.description ?? undefined,
+      fields: [
+        ['Owner', owner ? `${owner.user}` : `<@${g.ownerId}>`],
+        ['Created', `${ts(g.createdTimestamp, 'D')} (${ts(g.createdTimestamp)})`],
+        ['Members', code(g.memberCount)],
+        ['Roles', code(g.roles.cache.size - 1)],
+        ['Channels', `${code(ch.filter(c => c.isTextBased() && !c.isThread() && !c.isVoiceBased()).size)} text · ${code(ch.filter(c => c.isVoiceBased()).size)} voice`],
+        ['Emojis', code(g.emojis.cache.size)],
+        ['Boosts', `${code(g.premiumSubscriptionCount ?? 0)} (tier ${g.premiumTier})`],
+      ],
+      footer: `ID: ${g.id}`,
+    }));
+  },
+
+  async userinfo(i) {
+    const user = i.options.getUser('target') ?? i.user;
+    const member = await i.guild.members.fetch(user.id).catch(() => null);
+    const roles = member
+      ? member.roles.cache.filter(r => r.id !== i.guild.id).sort((a, b) => b.position - a.position).map(r => `${r}`)
+      : [];
+    const shown = roles.slice(0, 15).join(' ') + (roles.length > 15 ? ` +${roles.length - 15} more` : '');
+    const timedOut = member?.communicationDisabledUntilTimestamp > Date.now();
+    return send(i, card({
+      tag: 'User info',
+      title: user.displayName ?? user.username,
+      thumb: (member ?? user).displayAvatarURL({ size: 256 }),
+      body: `${user}  ${code(user.username)}${user.bot ? '  ' + code('BOT') : ''}${member?.permissions.has(PermissionFlagsBits.Administrator) ? '  ' + code('ADMIN') : ''}`,
+      fields: [
+        ['Account created', `${ts(user.createdTimestamp, 'D')} (${ts(user.createdTimestamp)})`],
+        ['Joined server', member?.joinedTimestamp ? `${ts(member.joinedTimestamp, 'D')} (${ts(member.joinedTimestamp)})` : 'Not in this server'],
+        ...(member?.premiumSinceTimestamp ? [['Boosting since', ts(member.premiumSinceTimestamp, 'D')]] : []),
+        ...(timedOut ? [['Timed out until', ts(member.communicationDisabledUntilTimestamp)]] : []),
+        ...(member ? [['Top role', `${member.roles.highest}`]] : []),
+        [`Roles (${roles.length})`, shown || 'None'],
+      ],
+      rows: [[{ label: 'Avatar', url: user.displayAvatarURL({ size: 1024 }) }]],
+      footer: `ID: ${user.id}`,
+    }));
+  },
+
+  async avatar(i) {
+    const user = i.options.getUser('user') ?? i.user;
+    const u = (extension) => user.displayAvatarURL({ size: 1024, extension });
+    return send(i, card({
+      tag: 'Avatar',
+      title: `${user.username}'s avatar`,
+      image: u('png'),
+      buttons: [{ label: 'PNG', url: u('png') }, { label: 'JPG', url: u('jpg') }, { label: 'WEBP', url: u('webp') }],
+    }));
+  },
+
+  async botinfo(i) { return send(i, buildBotInfo()); },
+
+  async uptime(i) {
+    return send(i, card({
+      tag: 'Utility',
+      title: '⏱️ Uptime',
+      fields: [
+        ['Running for', code(fmtDuration(Date.now() - startTime))],
+        ['Online since', ts(startTime, 'F')],
+      ],
+    }));
+  },
+
+  async help(i) { return send(i, buildHelp('overview'), { ephemeral: true }); },
+
+  // ===== Roblox / WEAO =====
+  async 'roblox-version'(i) {
+    await i.deferReply();
+    try { return send(i, await buildRobloxVersion()); } catch (e) { return fail(i, e.message); }
+  },
+
+  async check(i) {
+    await i.deferReply();
+    try { return send(i, await buildCheck(i.options.getString('exploit'))); } catch (e) { return fail(i, e.message); }
+  },
+
+  async exploits(i) {
+    await i.deferReply();
+    try { return send(i, await buildExploits(i.options.getString('platform') ?? 'all')); } catch (e) { return fail(i, e.message); }
+  },
+
+  // ===== Community =====
+  async poll(i) {
+    const question = i.options.getString('question');
+    const opts = [1, 2, 3, 4, 5].map(n => i.options.getString(`option${n}`)).filter(Boolean);
+    if (opts.length === 1) return fail(i, 'Give at least two options, or none for a Yes / No poll.');
+    const p = {
+      id: newId(), question, options: opts.length ? opts : ['Yes', 'No'], votes: {},
+      authorId: i.user.id, authorName: i.user.username, ended: false, createdAt: Date.now(),
+    };
+    polls.data[p.id] = p;
+    polls.save();
+    return send(i, renderPoll(p));
+  },
+
+  async giveaway(i) {
+    const channel = i.options.getChannel('channel');
+    const prize = i.options.getString('prize');
+    const ms = parseDuration(i.options.getString('duration'));
+    const winners = Math.max(1, i.options.getInteger('winners') ?? 1);
+    if (ms === null || ms < 5000) return fail(i, 'Duration must be at least 5 seconds. Try `30s`, `10m`, `2h` or `1d`.');
+    if (ms > 30 * 864e5) return fail(i, 'Giveaways can run for 30 days at most.');
+    if (!channel.isTextBased()) return fail(i, 'Pick a text channel.');
+
+    const g = {
+      id: newId(), guildId: i.guild.id, channelId: channel.id, messageId: null, prize, winners,
+      endsAt: Date.now() + ms, hostId: i.user.id, entries: [], ended: false,
+    };
+    let msg;
+    try {
+      msg = await channel.send({ components: [renderGiveaway(g)], flags: V2, allowedMentions: NO_PINGS });
+    } catch { return fail(i, 'I cannot send messages in that channel.'); }
+    g.messageId = msg.id;
+    giveaways.data[g.id] = g;
+    giveaways.save();
+    schedule(g.id);
+    return send(i, card({
+      tag: 'Giveaway', title: 'Giveaway started',
+      body: `Running in ${channel}. Ends ${ts(g.endsAt)}.`,
+      buttons: [{ label: 'Jump to giveaway', url: msg.url }],
+    }), { ephemeral: true });
+  },
+
+  // ===== Moderation =====
+  async warn(i) {
+    const user = i.options.getUser('user');
+    const reason = i.options.getString('reason');
+    const member = await i.guild.members.fetch(user.id).catch(() => null);
+    const problem = await modGuard(i, member, { action: 'warn' });
+    if (problem) return fail(i, problem);
+
+    const key = warnKey(i.guild.id, user.id);
+    (warnings.data[key] ??= []).push({ reason, by: i.user.tag, byId: i.user.id, at: Date.now() });
+    warnings.save();
+    await notify(user, i.guild, 'You received a warning', [['Reason', reason], ['Total warnings', code(warnings.data[key].length)]]);
+    return send(i, card({
+      tag: 'Moderation',
+      title: '⚠️ User warned',
+      thumb: user.displayAvatarURL({ size: 128 }),
+      fields: [['User', `${user}`], ['Reason', reason], ['Total warnings', code(warnings.data[key].length)], ['By', `${i.user}`]],
+      buttons: [{ label: 'View history', id: `wp:${user.id}:0:${i.user.id}`, emoji: '📜' }],
+    }));
+  },
+
+  async warnings(i) {
+    const user = i.options.getUser('user');
+    return send(i, buildWarnings(i.guild.id, user, i.user.id, 0));
+  },
+
+  async clearwarnings(i) {
+    const user = i.options.getUser('user');
+    const key = warnKey(i.guild.id, user.id);
+    const count = warnings.data[key]?.length ?? 0;
+    if (!count) return fail(i, `${user.username} has no warnings to clear.`);
+    if (!(await confirm(i, { title: `Clear ${count} warning${count === 1 ? '' : 's'}?`, body: `This wipes the whole record for ${user}.`, label: 'Clear them' }))) return;
+    delete warnings.data[key];
+    warnings.save();
+    return send(i, card({
+      tag: 'Moderation', title: '🧹 Warnings cleared',
+      fields: [['User', `${user}`], ['Removed', code(count)], ['By', `${i.user}`]],
+    }));
+  },
+
+  async purge(i) {
+    const amount = i.options.getInteger('amount');
+    const target = i.options.getUser('user');
+    if (amount < 1 || amount > 100) return fail(i, 'Amount must be between 1 and 100.');
+    await i.deferReply({ flags: EPHEMERAL });
+    try {
+      let deleted;
+      if (target) {
+        const batch = await i.channel.messages.fetch({ limit: 100 });
+        const picked = [...batch.filter(m => m.author.id === target.id).values()].slice(0, amount);
+        deleted = await i.channel.bulkDelete(picked, true);
+      } else {
+        deleted = await i.channel.bulkDelete(amount, true);
+      }
+      return send(i, card({
+        tag: 'Moderation', title: '🗑️ Purge complete',
+        fields: [['Deleted', code(deleted.size)], ['Requested', code(amount)], ...(target ? [['Filtered to', `${target}`]] : [])],
+        footer: "Messages older than 14 days can't be bulk deleted" + (target ? ' · only the latest 100 messages are scanned' : ''),
+      }));
+    } catch { return fail(i, 'Could not delete messages here. I need Manage Messages, View Channel and Read Message History in this channel.'); }
+  },
+
+  async ban(i) {
+    const user = i.options.getUser('user');
+    const reason = i.options.getString('reason') ?? 'No reason provided';
+    const days = i.options.getInteger('delete_days') ?? 0;
+    const member = await i.guild.members.fetch(user.id).catch(() => null);
+    if (member) {
+      const problem = await modGuard(i, member, { action: 'ban' });
+      if (problem) return fail(i, problem);
+    }
+    if (!(await confirm(i, { title: `Ban ${user.username}?`, body: `Reason: ${reason}${days ? `\nTheir last ${days} day(s) of messages will be deleted.` : ''}`, label: 'Ban' }))) return;
+    try {
+      if (member) await notify(user, i.guild, 'You were banned', [['Reason', reason]]);
+      await i.guild.members.ban(user, { reason: `${reason} | by ${i.user.tag}`, deleteMessageSeconds: days * 86400 });
+      return send(i, card({
+        tag: 'Moderation', title: '🔨 User banned',
+        thumb: user.displayAvatarURL({ size: 128 }),
+        fields: [['User', `${user.tag}`], ['Reason', reason], ...(days ? [['Messages deleted', `${code(days)} day(s)`]] : []), ['By', `${i.user}`]],
+      }));
+    } catch { return fail(i, 'Could not ban that user.'); }
+  },
+
+  async unban(i) {
+    const id = i.options.getString('userid').trim();
+    if (!/^\d{15,22}$/.test(id)) return fail(i, 'That is not a valid user ID.');
+    try {
+      await i.guild.members.unban(id);
+      return send(i, card({
+        tag: 'Moderation', title: '🔓 User unbanned',
+        fields: [['User ID', code(id)], ['By', `${i.user}`]],
+      }));
+    } catch { return fail(i, 'That user is not banned, or I cannot unban them.'); }
+  },
+
+  async kick(i) {
+    const member = i.options.getMember('user');
+    const reason = i.options.getString('reason') ?? 'No reason provided';
+    const problem = await modGuard(i, member, { action: 'kick' });
+    if (problem) return fail(i, problem);
+    try {
+      await notify(member.user, i.guild, 'You were kicked', [['Reason', reason]]);
+      await member.kick(`${reason} | by ${i.user.tag}`);
+      return send(i, card({
+        tag: 'Moderation', title: '👢 User kicked',
+        thumb: member.user.displayAvatarURL({ size: 128 }),
+        fields: [['User', `${member.user.tag}`], ['Reason', reason], ['By', `${i.user}`]],
+      }));
+    } catch { return fail(i, 'Could not kick that user.'); }
+  },
+
+  async timeout(i) {
+    const member = i.options.getMember('user');
+    const ms = parseDuration(i.options.getString('duration'));
+    const reason = i.options.getString('reason') ?? 'No reason provided';
+    if (ms === null || ms < 1000 || ms > 2419200000) return fail(i, 'Duration must be between 1 second and 28 days. Try `10m`, `2h` or `1d`.');
+    const problem = await modGuard(i, member, { action: 'timeout' });
+    if (problem) return fail(i, problem);
+    try {
+      await member.timeout(ms, `${reason} | by ${i.user.tag}`);
+      await notify(member.user, i.guild, 'You were timed out', [['Reason', reason], ['Ends', ts(Date.now() + ms)]]);
+      return send(i, card({
+        tag: 'Moderation', title: '🔇 User timed out',
+        thumb: member.user.displayAvatarURL({ size: 128 }),
+        fields: [
+          ['User', `${member.user}`], ['Duration', code(fmtDuration(ms))], ['Ends', ts(Date.now() + ms)],
+          ['Reason', reason], ['By', `${i.user}`],
+        ],
+      }));
+    } catch { return fail(i, 'Could not timeout that user.'); }
+  },
+
+  async ghost(i) {
+    const member = i.options.getMember('user');
+    const problem = await modGuard(i, member, { action: 'ghost' });
+    if (problem) return fail(i, problem);
+    const removable = member.roles.cache.filter(r => r.id !== i.guild.id && r.editable);
+    if (!removable.size) return fail(i, 'There are no roles I can remove from that user.');
+    if (!(await confirm(i, { title: `Ghost ${member.user.username}?`, body: `This removes ${removable.size} role(s) from ${member}.`, label: 'Ghost them' }))) return;
+    try {
+      await member.roles.remove(removable, `Ghosted by ${i.user.tag}`);
+      return send(i, card({
+        tag: 'Moderation', title: '👻 User ghosted',
+        thumb: member.user.displayAvatarURL({ size: 128 }),
+        fields: [['User', `${member.user}`], ['Roles removed', code(removable.size)], ['By', `${i.user}`]],
+      }));
+    } catch { return fail(i, 'Could not remove roles from that user.'); }
+  },
+
+  async lock(i) {
+    try {
+      await i.channel.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: false });
+      return send(i, card({ tag: 'Moderation', title: '🔒 Channel locked', body: `${i.channel} is now locked.`, fields: [['By', `${i.user}`]] }));
+    } catch { return fail(i, 'Could not lock this channel.'); }
+  },
+
+  async unlock(i) {
+    try {
+      await i.channel.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: null });
+      return send(i, card({ tag: 'Moderation', title: '🔓 Channel unlocked', body: `${i.channel} is now unlocked.`, fields: [['By', `${i.user}`]] }));
+    } catch { return fail(i, 'Could not unlock this channel.'); }
+  },
+
+  async slowmode(i) {
+    const ms = parseDuration(i.options.getString('duration'));
+    if (ms === null || ms > 21600000) return fail(i, 'Slowmode must be between 0 and 6 hours. Try `5s`, `2m`, `1h` or `off`.');
+    try {
+      await i.channel.setRateLimitPerUser(Math.round(ms / 1000));
+      return send(i, card({
+        tag: 'Moderation', title: '🐌 Slowmode',
+        body: ms === 0 ? `Slowmode disabled in ${i.channel}.` : `Set to ${code(fmtDuration(ms))} in ${i.channel}.`,
+        fields: [['By', `${i.user}`]],
+      }));
+    } catch { return fail(i, 'Could not set slowmode here.'); }
+  },
+
+  async announce(i) {
+    const message = i.options.getString('message');
+    const title = i.options.getString('title') ?? 'Announcement';
+    const channel = i.options.getChannel('channel') ?? i.channel;
+    try {
+      await channel.send({
+        components: [card({ tag: 'Announcement', title, body: message, footer: `Posted by ${i.user.username}` })],
+        flags: V2,
+        allowedMentions: NO_PINGS,
+      });
+      return send(i, card({ tag: 'Announcement', title: 'Sent', body: `Announcement posted in ${channel}.` }), { ephemeral: true });
+    } catch { return fail(i, 'Could not send the announcement there.'); }
+  },
+
+  // ===== Animals =====
+  async cat(i) { await i.deferReply(); try { return send(i, await buildAnimal('cat')); } catch (e) { return fail(i, e.message); } },
+  async dog(i) { await i.deferReply(); try { return send(i, await buildAnimal('dog')); } catch (e) { return fail(i, e.message); } },
+  async rat(i) { await i.deferReply(); try { return send(i, await buildAnimal('rat')); } catch (e) { return fail(i, e.message); } },
+};
+
+// ============================================================
+//  Button router
+// ============================================================
+
+async function onButton(i) {
+  const [kind, ...a] = i.customId.split(':');
+
+  switch (kind) {
+    case 'poll': {
+      const p = polls.data[a[1]];
+      if (!p) return fail(i, 'That poll is no longer available.');
+      if (a[0] === 'end') {
+        const allowed = i.user.id === p.authorId || i.memberPermissions?.has(PermissionFlagsBits.ManageMessages);
+        if (!allowed) return fail(i, 'Only the poll creator or a moderator can end this poll.');
+        p.ended = true;
+        polls.save();
+        return i.update({ components: [renderPoll(p)], flags: V2, allowedMentions: NO_PINGS });
+      }
+      if (p.ended) return fail(i, 'This poll is closed.');
+      const idx = Number(a[2]);
+      if (p.votes[i.user.id] === idx) delete p.votes[i.user.id];
+      else p.votes[i.user.id] = idx;
+      polls.save();
+      return i.update({ components: [renderPoll(p)], flags: V2, allowedMentions: NO_PINGS });
+    }
+
+    case 'gw': {
+      const g = giveaways.data[a[0]];
+      if (!g) return fail(i, 'That giveaway is no longer available.');
+      if (g.ended || g.endsAt <= Date.now()) return fail(i, 'This giveaway has already ended.');
+      const joined = !g.entries.includes(i.user.id);
+      g.entries = joined ? [...g.entries, i.user.id] : g.entries.filter(id => id !== i.user.id);
+      giveaways.save();
+      await i.update({ components: [renderGiveaway(g)], flags: V2, allowedMentions: NO_PINGS });
+      return send(i, card({
+        tag: 'Giveaway',
+        title: joined ? "You're in" : 'You left',
+        body: joined ? `Good luck winning **${g.prize}**.` : `You are no longer entered for **${g.prize}**.`,
+      }), { ephemeral: true });
+    }
+
+    case 'wp': {
+      if (i.user.id !== a[2]) return fail(i, 'Only the person who ran the command can flip pages. Run /warnings yourself.');
+      const user = await client.users.fetch(a[0]).catch(() => null);
+      if (!user) return fail(i, 'Could not load that user.');
+      return i.update({ components: [buildWarnings(i.guildId, user, a[2], Number(a[1]))], flags: V2, allowedMentions: NO_PINGS });
+    }
+
+    case 'help': {
+      const cat = HELP[a[0]] ? a[0] : 'overview';
+      return i.update({ components: [buildHelp(cat)], flags: V2 });
+    }
+
+    case 'r': {
+      await i.deferUpdate();
+      let c;
+      try {
+        if (a[0] === 'check') c = await buildCheck(a.slice(1).join(':'));
+        else if (a[0] === 'rv') c = await buildRobloxVersion();
+        else if (a[0] === 'ex') c = await buildExploits(a[1]);
+        else if (a[0] === 'bot') c = buildBotInfo();
+        else if (a[0] === 'an' && ANIMALS[a[1]]) c = await buildAnimal(a[1]);
+        else return;
+      } catch (e) { c = errCard(e.message); }
+      return i.editReply({ components: [c], flags: V2, allowedMentions: NO_PINGS });
+    }
+
+    default:
+      return; // confirm prompts ("c:") are handled by their own collectors
+  }
+}
+
+// ============================================================
+//  Command router
+// ============================================================
+
+const DM_SAFE = new Set(['ping', 'botinfo', 'uptime', 'help', 'roblox-version', 'check', 'exploits', 'avatar', 'cat', 'dog', 'rat']);
+
+async function onCommand(i) {
+  const handler = commands[i.commandName];
+  if (!handler) return;
+  if (!DM_SAFE.has(i.commandName) && !i.inGuild()) {
+    return send(i, card({ tag: 'Error', title: 'Server only', body: 'This command only works in a server.' }), { ephemeral: true });
+  }
+  await handler(i);
+}
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  try {
+    if (interaction.isChatInputCommand()) return await onCommand(interaction);
+    if (interaction.isButton()) return await onButton(interaction);
+  } catch (err) {
+    console.error(`Interaction failed (${interaction.commandName ?? interaction.customId}):`, err);
+    try { await fail(interaction, 'Something went wrong running that.'); } catch {}
+  }
+});
+
+process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e));
+process.on('uncaughtException', (e) => console.error('Uncaught exception:', e));
+
+client.login(process.env.TOKEN);
