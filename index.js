@@ -23,13 +23,17 @@ const UA = { 'User-Agent': 'WEAO-3PService' };
 
 function store(file, fallback) {
   const p = path.join(__dirname, file);
-  let data;
-  try { data = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { data = fallback; }
+  const read = () => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
+  const box = { data: read() };
   const save = () => {
-    try { fs.writeFileSync(p, JSON.stringify(data, null, 2)); }
+    try { fs.writeFileSync(p, JSON.stringify(box.data, null, 2)); }
     catch (e) { console.error(`Could not save ${file}:`, e.message); }
   };
-  return { data, save };
+  // Re-reads the file into box.data and returns it. Use before a diff that must not
+  // trust a stale in-memory copy (e.g. if the process restarted or a second instance
+  // of the bot wrote to this file between ticks).
+  const reload = () => { box.data = read(); return box.data; };
+  return { get data() { return box.data; }, set data(v) { box.data = v; }, save, reload };
 }
 
 const warnings = store('warnings.json', {});

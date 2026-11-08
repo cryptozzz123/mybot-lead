@@ -523,6 +523,7 @@ module.exports = function createWatchers(ctx) {
     if (!hasWatchers('exploits')) return;
     const list = await fetchExploits();
     if (!list.length) return;
+    state.reload();
     const prev = state.data.exploits;
     if (!prev) { state.data.exploits = snapshotExploits(list); state.save(); return; }
     const { updates, changes } = diffExploits(prev, list);
