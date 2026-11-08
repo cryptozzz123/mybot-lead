@@ -1,3 +1,7 @@
-.env
 node_modules/
-*.json
+.env
+state.json
+warnings.json
+giveaways.json
+polls.json
+watch.json
