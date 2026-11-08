@@ -63,6 +63,29 @@ const commands = [
         )
     ),
 
+  new SlashCommandBuilder()
+    .setName('roblox-channel')
+    .setDescription('Auto-post Roblox updates, future builds and rollbacks per platform')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('windows').setDescription('Channel for Windows updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addChannelOption(o => o.setName('macos').setDescription('Channel for macOS updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addChannelOption(o => o.setName('ios').setDescription('Channel for iOS updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addChannelOption(o => o.setName('android').setDescription('Channel for Android updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addBooleanOption(o => o.setName('off').setDescription('Turn off the platforms you picked (or all of them if you pick none)').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('exp-update')
+    .setDescription('Auto-post executor updates with changelogs')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('Channel for exploit updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addBooleanOption(o => o.setName('off').setDescription('Turn exploit updates off').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('changelog')
+    .setDescription('Read the changelog of any executor')
+    .addStringOption(o => o.setName('exploit').setDescription('Executor name').setRequired(true).setAutocomplete(true))
+    .addIntegerOption(o => o.setName('count').setDescription('How many entries to show (1-5)').setMinValue(1).setMaxValue(5).setRequired(false)),
+
   // ----- Community -----
   new SlashCommandBuilder()
     .setName('poll')

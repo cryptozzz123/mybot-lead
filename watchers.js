@@ -1,0 +1,768 @@
+// Roblox version watcher, exploit update watcher and the changelog lookup.
+// Everything here talks to WEAO and posts into the channels picked with /roblox-channel and /exp-update.
+const banner = require('./banner');
+
+const DOMAINS = ['weao.xyz', 'whatexpsare.online', 'whatexploitsaretra.sh', 'weao.gg'];
+const POLL_MS = 60 * 1000;
+const RDD = 'https://rdd.weao.xyz/';
+
+const PLATFORMS = {
+  Windows: { label: 'Windows', emoji: '🖥️', desktop: true,  binary: 'WindowsPlayer', opt: 'windows' },
+  Mac:     { label: 'macOS',   emoji: '🍎', desktop: true,  binary: 'MacPlayer',     opt: 'macos' },
+  iOS:     { label: 'iOS',     emoji: '📱', desktop: false, opt: 'ios' },
+  Android: { label: 'Android', emoji: '🤖', desktop: false, opt: 'android' },
+};
+const PKEYS = Object.keys(PLATFORMS);
+const DESKTOP = PKEYS.filter(p => PLATFORMS[p].desktop);
+
+module.exports = function createWatchers(ctx) {
+  const {
+    client, card, send, fail, store, code, ts, clip, bar,
+    V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder,
+  } = ctx;
+
+  const config = store('watch.json', {});   // { [guildId]: { roblox: {Windows: channelId, ...}, exploits: channelId } }
+  const state = store('state.json', {});    // last seen WEAO data, shared by every server
+
+  const health = { lastOk: null, lastError: null, backoffUntil: 0 };
+  let exploitCache = [];                    // normalised list, used for /changelog autocomplete
+
+  // ------------------------------------------------------------
+  //  WEAO access
+  // ------------------------------------------------------------
+
+  async function weaoGet(endpoint) {
+    let lastErr;
+    for (const host of DOMAINS) {
+      try {
+        const res = await fetch(`https://${host}/api${endpoint}`, { headers: UA, signal: AbortSignal.timeout(10000) });
+        if (res.status === 429) {
+          let info = null;
+          try { info = (await res.json())?.rateLimitInfo; } catch { /* no body */ }
+          const e = new Error('rate_limited');
+          e.code = 429;
+          e.retryAfter = Number(info?.remainingTime) || 120;
+          throw e;
+        }
+        if (res.status === 404) { const e = new Error('not_found'); e.code = 404; throw e; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } catch (e) {
+        if (e.code === 429 || e.code === 404) throw e;
+        lastErr = e;
+      }
+    }
+    throw lastErr ?? new Error('WEAO unreachable');
+  }
+
+  function parseDate(s) {
+    if (!s) return null;
+    const n = Date.parse(String(s));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  const BUILD_RE = /^\d+\.\d+\.\d+\.\d+$/;
+  function scanMeta(meta) {
+    const out = { build: null, at: null, type: null };
+    if (!meta || typeof meta !== 'object') return out;
+    const walk = (o, depth) => {
+      for (const [k, v] of Object.entries(o)) {
+        if (typeof v === 'string' && BUILD_RE.test(v) && !out.build) out.build = v;
+        else if (typeof v === 'number' && v > 1e9 && v < 4e9 && !out.at) out.at = v * 1000;
+        else if (typeof v === 'number' && v > 1e12 && v < 4e12 && !out.at) out.at = v;
+        else if (k === 'type' && typeof v === 'string') out.type = v;
+        else if (v && typeof v === 'object' && depth < 2) walk(v, depth + 1);
+      }
+    };
+    walk(meta, 0);
+    return out;
+  }
+
+  function normSet(json, platforms) {
+    const out = {};
+    if (!json || typeof json !== 'object') return out;
+    for (const p of platforms) {
+      const v = json[p];
+      if (typeof v !== 'string' || !v) continue;
+      const meta = scanMeta(json[`${p}Response`]);
+      out[p] = {
+        version: v,
+        rawDate: json[`${p}Date`] ?? null,
+        at: parseDate(json[`${p}Date`]) ?? meta.at,
+        build: meta.build ?? (/^\d+\.\d+\.\d+/.test(v) ? v : null),
+        type: meta.type,
+      };
+    }
+    return out;
+  }
+
+  async function fetchVersions() {
+    const [cur, fut, past] = await Promise.allSettled([
+      weaoGet('/versions/current'), weaoGet('/versions/future'), weaoGet('/versions/past'),
+    ]);
+    if (cur.status === 'rejected') throw cur.reason;
+    return {
+      current: normSet(cur.value, PKEYS),
+      future: fut.status === 'fulfilled' ? normSet(fut.value, DESKTOP) : null,
+      past: past.status === 'fulfilled' ? normSet(past.value, DESKTOP) : null,
+    };
+  }
+
+  function normExploit(d) {
+    const title = String(d.title ?? d.name ?? d.displayName ?? 'Unknown');
+    const link = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
+    return {
+      key: title.toLowerCase(),
+      title,
+      version: d.version ?? null,
+      updatedDate: d.updatedDate ?? d.updated ?? null,
+      rbx: d.rbxversion ?? d.rbxVersion ?? d.robloxVersion ?? null,
+      platform: d.platform ?? null,
+      free: d.free,
+      detected: !!d.detected,
+      updateStatus: !!d.updateStatus,
+      sunc: d.suncPercentage ?? null,
+      unc: d.uncPercentage ?? null,
+      raknet: d.raknet,
+      decompiler: d.decompiler,
+      website: link(d.websitelink ?? d.website),
+      discord: link(d.discordlink ?? d.discord),
+      tracker: d.trackerId ?? d.trackerID ?? null,
+    };
+  }
+
+  async function fetchExploits() {
+    const data = await weaoGet('/status/exploits');
+    const all = Array.isArray(data) ? data : Object.values(data ?? {});
+    const list = all.filter(e => e && typeof e === 'object' && (e.title || e.name)).map(normExploit);
+    if (list.length) exploitCache = list;
+    return list;
+  }
+
+  // ------------------------------------------------------------
+  //  Changelogs (works for every exploit WEAO tracks)
+  // ------------------------------------------------------------
+
+  function slugCandidates(title) {
+    const set = new Set([
+      title.toLowerCase().replace(/[^a-z0-9]/g, ''),
+      title,
+      title.toLowerCase().replace(/\s+/g, '-'),
+      title.toLowerCase(),
+    ]);
+    return [...set].filter(Boolean);
+  }
+
+  async function fetchChangelogs(title) {
+    for (const slug of slugCandidates(title)) {
+      try {
+        const j = await weaoGet(`/status/exploits/changelogs/${encodeURIComponent(slug)}`);
+        if (j && Array.isArray(j.changelogs)) return j;
+      } catch (e) {
+        if (e.code === 429) throw e;
+      }
+    }
+    return null;
+  }
+
+  function entryInfo(en) {
+    if (typeof en === 'string') return { text: en, version: null, at: null };
+    if (!en || typeof en !== 'object') return { text: null, version: null, at: null };
+    let text = en.changelog ?? en.text ?? en.content ?? en.message ?? en.description ?? en.body ?? en.notes ?? en.changes ?? null;
+    if (Array.isArray(text)) text = text.join('\n');
+    if (typeof text !== 'string') {
+      text = Object.values(en).filter(v => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? null;
+    }
+    const rawAt = en.date ?? en.timestamp ?? en.createdAt ?? en.updatedDate ?? en.at ?? en.time ?? null;
+    let at = typeof rawAt === 'number' ? (rawAt < 4e10 ? rawAt * 1000 : rawAt) : parseDate(rawAt);
+    return { text, version: en.version ?? en.newVersion ?? null, at: at ?? null };
+  }
+
+  function pickEntries(entries, version, count = 1) {
+    const infos = entries.map(entryInfo).filter(e => e.text);
+    if (!infos.length) return [];
+    const ordered = infos.some(e => e.at) ? [...infos].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)) : infos;
+    if (version) {
+      const m = ordered.find(e => e.version && String(e.version) === String(version));
+      if (m) return [m, ...ordered.filter(e => e !== m)].slice(0, count);
+    }
+    return ordered.slice(0, count);
+  }
+
+  // ------------------------------------------------------------
+  //  Links, formatting
+  // ------------------------------------------------------------
+
+  function downloadUrl(p, version, channel = 'LIVE') {
+    const meta = PLATFORMS[p];
+    if (meta.desktop) return `${RDD}?channel=${channel}&binaryType=${meta.binary}&version=${encodeURIComponent(version)}`;
+    if (p === 'Android') return 'https://play.google.com/store/apps/details?id=com.roblox.client';
+    return 'https://apps.apple.com/app/id431946152';
+  }
+
+  const when = (e) => (e?.at ? `${ts(e.at, 'f')} (${ts(e.at)})` : e?.rawDate ?? 'Unknown');
+  const shortWhen = (e) => (e?.at ? new Date(e.at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }) + ' UTC' : null);
+
+  async function attach(buf, name) {
+    return buf ? new AttachmentBuilder(buf, { name }) : null;
+  }
+
+  async function postTo(channelId, c, buf, name = 'update.png') {
+    const channel = await client.channels.fetch(channelId);
+    const file = await attach(buf, name);
+    await channel.send({ components: [c], files: file ? [file] : [], flags: V2, allowedMentions: NO_PINGS });
+  }
+
+  // ------------------------------------------------------------
+  //  Roblox cards
+  // ------------------------------------------------------------
+
+  async function robloxCard(ev) {
+    const p = ev.platform;
+    const meta = PLATFORMS[p];
+    const kind = ev.kind;
+    const now = ev.now;
+    const tags = { live: 'Roblox update', rollback: 'Rollback', future: 'Future build', overview: 'Roblox update' };
+    const titles = {
+      live: `Roblox updated on ${meta.label}`,
+      rollback: `Roblox rolled back on ${meta.label}`,
+      future: `New future build for ${meta.label}`,
+    };
+    const lines = {
+      live: 'A new build just went live. Update your tools and executors if they break.',
+      rollback: 'Roblox reverted to an older build. Anything that worked before this update should work again.',
+      future: 'A build was spotted that has not been released yet. It is the next one in line.',
+    };
+
+    const fields = [
+      ['Version', code(now.version)],
+      ...(now.build && now.build !== now.version ? [['Build', code(now.build)]] : []),
+      ...(ev.previous ? [['Previous', code(ev.previous.version)]] : []),
+      ['Released', when(now)],
+      ['Channel', kind === 'future' ? 'Future / beta' : 'LIVE (public)'],
+    ];
+
+    const blocks = [];
+    if (kind !== 'future' && meta.desktop) {
+      const extra = [];
+      if (ev.future) extra.push(`🧪 **Next up:** ${code(ev.future.version)}`);
+      if (ev.past && kind !== 'rollback') extra.push(`⏪ **Last build:** ${code(ev.past.version)}`);
+      if (extra.length) blocks.push(extra.join('\n'));
+    }
+    if (kind === 'future' && ev.live) blocks.push(`📍 **Live right now:** ${code(ev.live.version)}`);
+
+    const buttons = [];
+    if (meta.desktop) {
+      buttons.push({ label: kind === 'future' ? 'Download future build' : 'Download this build', emoji: '⬇️', url: downloadUrl(p, now.version, kind === 'future' ? 'LIVE' : 'LIVE') });
+      if (ev.previous && kind !== 'future') buttons.push({ label: 'Download previous', emoji: '⏪', url: downloadUrl(p, ev.previous.version) });
+    } else {
+      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', emoji: '⬇️', url: downloadUrl(p, now.version) });
+    }
+    buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
+
+    const buf = await banner.roblox({
+      kind, platform: meta.label, version: now.version,
+      build: now.build, previous: ev.previous?.version, dateText: shortWhen(now),
+    });
+    return {
+      buf,
+      card: card({
+        tag: tags[kind], title: titles[kind], body: lines[kind],
+        image: buf ? 'attachment://update.png' : undefined,
+        blocks, fields, buttons, footer: 'Powered by WEAO · checked every minute',
+      }),
+    };
+  }
+
+  async function overviewCard(p, snap) {
+    const meta = PLATFORMS[p];
+    const cur = snap.current[p];
+    const fut = snap.future?.[p];
+    const past = snap.past?.[p];
+    const line = (icon, name, e) => (e
+      ? `${icon} **${name}**\n${code(e.version)}${e.build && e.build !== e.version ? `  ·  build ${code(e.build)}` : ''}\n-# ${when(e)}`
+      : `${icon} **${name}**\n-# Not available`);
+    const blocks = [line('🟢', 'Live', cur)];
+    if (meta.desktop) {
+      blocks.push(line('🧪', 'Future', fut));
+      blocks.push(line('⏪', 'Past', past));
+    }
+    const buttons = [];
+    if (meta.desktop) {
+      if (cur) buttons.push({ label: 'Live', emoji: '⬇️', url: downloadUrl(p, cur.version) });
+      if (fut) buttons.push({ label: 'Future', emoji: '🧪', url: downloadUrl(p, fut.version) });
+      if (past) buttons.push({ label: 'Past', emoji: '⏪', url: downloadUrl(p, past.version) });
+    } else {
+      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', emoji: '⬇️', url: downloadUrl(p, cur?.version) });
+    }
+    buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
+
+    const buf = cur ? await banner.roblox({
+      kind: 'overview', platform: meta.label, version: cur.version, build: cur.build, dateText: shortWhen(cur),
+    }) : null;
+    return {
+      buf,
+      card: card({
+        tag: 'Roblox update', title: `Tracking Roblox on ${meta.label}`,
+        body: `This channel now gets a message whenever Roblox updates on ${meta.label}${meta.desktop ? ', when a future build appears or when Roblox rolls back' : ''}. Here is where things stand.`,
+        image: buf ? 'attachment://update.png' : undefined,
+        blocks, buttons, footer: 'Powered by WEAO · checked every minute',
+      }),
+    };
+  }
+
+  // ------------------------------------------------------------
+  //  Exploit cards
+  // ------------------------------------------------------------
+
+  function exploitStatus(e) {
+    if (!e.updateStatus) return { icon: '🔴', label: 'Outdated', color: '#ff6b81' };
+    if (e.detected) return { icon: '🟡', label: 'Updated, but detected', color: '#ffd24d' };
+    return { icon: '🟢', label: 'Online and undetected', color: '#3ddc84' };
+  }
+
+  async function exploitCard(e, prev, changelogText) {
+    const st = exploitStatus(e);
+    const meter = (v) => (v !== null && v !== undefined ? `${bar(Number(v), 100, 10)} ${code(`${v}%`)}` : null);
+    const yn = (v) => (v === true ? '✅' : v === false ? '❌' : null);
+    const fields = [
+      ['New version', e.version ? code(e.version) : 'N/A'],
+      ...(prev?.version && prev.version !== e.version ? [['Previous', code(prev.version)]] : []),
+      ...(e.rbx ? [['Roblox build', code(e.rbx)]] : []),
+      ['Updated', e.updatedDate ? (parseDate(e.updatedDate) ? `${ts(parseDate(e.updatedDate), 'f')} (${ts(parseDate(e.updatedDate))})` : e.updatedDate) : 'Just now'],
+      ['Platform', e.platform ?? 'N/A'],
+      ['Pricing', e.free ? 'Free' : 'Paid'],
+      ['Detection', e.detected ? '🟡 Detected' : '🟢 Undetected'],
+      ...(meter(e.sunc) ? [['sUNC', meter(e.sunc)]] : []),
+      ...(meter(e.unc) ? [['UNC', meter(e.unc)]] : []),
+      ...(yn(e.raknet) ? [['Raknet', yn(e.raknet)]] : []),
+      ...(yn(e.decompiler) ? [['Decompiler', yn(e.decompiler)]] : []),
+    ];
+    const blocks = [];
+    blocks.push(changelogText
+      ? `**📝 Changelog**\n\`\`\`\n${clip(changelogText.replace(/`/g, "'"), 900)}\n\`\`\``
+      : '**📝 Changelog**\n-# No changelog published for this update yet. Try `/changelog` later.');
+    const buttons = [];
+    if (e.website) buttons.push({ label: 'Website', emoji: '🌐', url: e.website });
+    if (e.discord) buttons.push({ label: 'Discord', emoji: '💬', url: e.discord });
+    buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
+
+    const buf = await banner.exploit({
+      kind: 'exploit', name: e.title, version: e.version ? (/^v/i.test(e.version) ? e.version : `v${e.version}`) : null,
+      sub: `EXECUTOR  /  ${String(e.platform ?? 'UNKNOWN').toUpperCase()}`,
+      chips: [
+        { text: st.label.split(',')[0], color: st.color },
+        { text: e.detected ? 'Detected' : 'Undetected', color: e.detected ? '#ffd24d' : '#3ddc84' },
+        { text: e.free ? 'Free' : 'Paid', color: '#4da3ff' },
+      ],
+    });
+    return {
+      buf,
+      card: card({
+        tag: 'Exploit update', title: `${e.title} was updated`,
+        body: `${st.icon} **${st.label}**`,
+        image: buf ? 'attachment://update.png' : undefined,
+        blocks, fields, buttons, footer: 'Powered by WEAO · checked every minute',
+      }),
+    };
+  }
+
+  async function statusCard(changes) {
+    const groups = [
+      ['🔴 Went outdated', changes.outdated, '#ff6b81'],
+      ['🟢 Back online', changes.online, '#3ddc84'],
+      ['🟡 Now detected', changes.detected, '#ffd24d'],
+      ['🔵 No longer detected', changes.undetected, '#4da3ff'],
+    ].filter(([, l]) => l.length);
+    const total = groups.reduce((n, [, l]) => n + l.length, 0);
+    const buf = await banner.exploit({
+      kind: 'status', name: 'Status changes', version: `${total} executor${total === 1 ? '' : 's'}`,
+      sub: 'WEAO STATUS TRACKER',
+      chips: groups.slice(0, 3).map(([h, l, c]) => ({ text: `${l.length} ${h.replace(/^\S+\s/, '').toLowerCase()}`, color: c })),
+    });
+    return {
+      buf,
+      card: card({
+        tag: 'Exploit update', title: 'Executor status changes',
+        body: 'These executors changed status since the last check.',
+        image: buf ? 'attachment://update.png' : undefined,
+        blocks: groups.map(([h, l]) => `**${h}** (${l.length})\n${clip(l.map(e => e.title).join(', '), 700)}`),
+        buttons: [{ label: 'WEAO', url: 'https://weao.xyz' }],
+        footer: 'Powered by WEAO · use /changelog to read what changed',
+      }),
+    };
+  }
+
+  async function exploitOverviewCard(list) {
+    const groups = [
+      ['🟢 Online and undetected', list.filter(e => e.updateStatus && !e.detected)],
+      ['🟡 Updated, but detected', list.filter(e => e.updateStatus && e.detected)],
+      ['🔴 Outdated', list.filter(e => !e.updateStatus)],
+    ].filter(([, l]) => l.length);
+    const buf = await banner.exploit({
+      kind: 'tracking', name: 'Exploit tracker', version: `${list.length} executors`,
+      sub: 'TRACKING ENABLED',
+      chips: groups.map(([h, l], n) => ({ text: `${l.length} ${['online', 'detected', 'outdated'][['🟢', '🟡', '🔴'].indexOf(h.split(' ')[0])]}`, color: ['#3ddc84', '#ffd24d', '#ff6b81'][['🟢', '🟡', '🔴'].indexOf(h.split(' ')[0])] })),
+    });
+    return {
+      buf,
+      card: card({
+        tag: 'Exploit update', title: 'Tracking exploit updates',
+        body: 'This channel now gets a message whenever an executor ships an update, with its changelog. Here is the current state.',
+        image: buf ? 'attachment://update.png' : undefined,
+        blocks: groups.map(([h, l]) => `**${h}** (${l.length})\n${clip(l.map(e => e.title).join(', '), 800)}`),
+        buttons: [{ label: 'WEAO', url: 'https://weao.xyz' }],
+        footer: 'Powered by WEAO · checked every minute',
+      }),
+    };
+  }
+
+  // ------------------------------------------------------------
+  //  Delivery
+  // ------------------------------------------------------------
+
+  const guildCfg = (id) => (config.data[id] ??= {});
+
+  async function deliver(channelId, rendered, onDead) {
+    try {
+      await postTo(channelId, rendered.card, rendered.buf);
+      return true;
+    } catch (e) {
+      console.error(`Could not post to ${channelId}: ${e.message}`);
+      if (e.code === 10003 && onDead) onDead();
+      return false;
+    }
+  }
+
+  async function dispatchRoblox(ev) {
+    const rendered = await robloxCard(ev);
+    for (const cfg of Object.values(config.data)) {
+      const ch = cfg.roblox?.[ev.platform];
+      if (!ch) continue;
+      await deliver(ch, rendered, () => { delete cfg.roblox[ev.platform]; config.save(); });
+    }
+  }
+
+  // ------------------------------------------------------------
+  //  Pollers
+  // ------------------------------------------------------------
+
+  const hasWatchers = (kind) => Object.values(config.data).some(c => (kind === 'roblox' ? Object.keys(c.roblox ?? {}).length : c.exploits));
+
+  function diffVersions(prev, fresh) {
+    const events = [];
+    state.data.history ??= {};
+    for (const p of PKEYS) {
+      const nc = fresh.current[p];
+      const pc = prev.current?.[p];
+      const hist = (state.data.history[p] ??= pc ? [pc.version] : []);
+      if (nc && pc && nc.version !== pc.version) {
+        const rollback = hist.slice(0, -1).includes(nc.version) || prev.past?.[p]?.version === nc.version;
+        events.push({
+          kind: rollback ? 'rollback' : 'live', platform: p, now: nc, previous: pc,
+          future: fresh.future?.[p] ?? prev.future?.[p], past: fresh.past?.[p] ?? prev.past?.[p],
+        });
+      }
+      if (nc && hist[hist.length - 1] !== nc.version) { hist.push(nc.version); if (hist.length > 8) hist.shift(); }
+      if (DESKTOP.includes(p) && fresh.future?.[p] && prev.future?.[p] && fresh.future[p].version !== prev.future[p].version) {
+        events.push({ kind: 'future', platform: p, now: fresh.future[p], previous: prev.future[p], live: nc ?? pc });
+      }
+    }
+    return events;
+  }
+
+  async function checkVersions() {
+    if (!hasWatchers('roblox')) return;
+    const fresh = await fetchVersions();
+    const prev = state.data.versions;
+    const merged = {
+      current: { ...(prev?.current ?? {}), ...fresh.current },
+      future: { ...(prev?.future ?? {}), ...(fresh.future ?? {}) },
+      past: { ...(prev?.past ?? {}), ...(fresh.past ?? {}) },
+    };
+    if (!prev) {
+      state.data.versions = merged;
+      state.data.history = Object.fromEntries(PKEYS.filter(p => merged.current[p]).map(p => [p, [merged.current[p].version]]));
+      state.save();
+      return;
+    }
+    const events = diffVersions(prev, { current: merged.current, future: merged.future, past: merged.past });
+    state.data.versions = merged;
+    state.save();
+    for (const ev of events) {
+      try { await dispatchRoblox(ev); } catch (e) { console.error('Roblox dispatch failed:', e); }
+    }
+  }
+
+  function diffExploits(prev, list) {
+    const updates = [];
+    const changes = { outdated: [], online: [], detected: [], undetected: [] };
+    for (const e of list) {
+      const old = prev[e.key];
+      if (!old) continue;
+      const versionChanged = e.version && old.version !== e.version;
+      const dateChanged = e.updatedDate && old.updatedDate && old.updatedDate !== e.updatedDate;
+      if (versionChanged || dateChanged) { updates.push({ e, old }); continue; }
+      if (old.updateStatus && !e.updateStatus) changes.outdated.push(e);
+      else if (!old.updateStatus && e.updateStatus) changes.online.push(e);
+      if (old.detected !== e.detected) (e.detected ? changes.detected : changes.undetected).push(e);
+    }
+    return { updates, changes };
+  }
+
+  const snapshotExploits = (list) => Object.fromEntries(list.map(e => [e.key, {
+    title: e.title, version: e.version, updatedDate: e.updatedDate, updateStatus: e.updateStatus, detected: e.detected,
+  }]));
+
+  async function checkExploits() {
+    if (!hasWatchers('exploits')) return;
+    const list = await fetchExploits();
+    if (!list.length) return;
+    const prev = state.data.exploits;
+    if (!prev) { state.data.exploits = snapshotExploits(list); state.save(); return; }
+    const { updates, changes } = diffExploits(prev, list);
+    state.data.exploits = { ...prev, ...snapshotExploits(list) };
+    state.save();
+
+    const targets = Object.values(config.data).filter(c => c.exploits);
+    const send1 = async (rendered) => {
+      for (const cfg of targets) await deliver(cfg.exploits, rendered, () => { delete cfg.exploits; config.save(); });
+    };
+
+    const MAX_CARDS = 6;
+    for (const { e, old } of updates.slice(0, MAX_CARDS)) {
+      let text = null;
+      try {
+        const j = await fetchChangelogs(e.title);
+        text = j ? pickEntries(j.changelogs, e.version, 1)[0]?.text ?? null : null;
+      } catch (err) { console.error('Changelog fetch failed:', err.message); }
+      try { await send1(await exploitCard(e, old, text)); } catch (err) { console.error('Exploit card failed:', err); }
+    }
+    if (updates.length > MAX_CARDS) {
+      const rest = updates.slice(MAX_CARDS).map(u => u.e.title).join(', ');
+      try {
+        await send1({ buf: null, card: card({ tag: 'Exploit update', title: `${updates.length - MAX_CARDS} more updated`, body: clip(rest, 900), footer: 'Use /changelog to read what changed' }) });
+      } catch (err) { console.error(err); }
+    }
+    if (Object.values(changes).some(l => l.length)) {
+      try { await send1(await statusCard(changes)); } catch (err) { console.error('Status card failed:', err); }
+    }
+  }
+
+  let running = false;
+  async function tick() {
+    if (running || Date.now() < health.backoffUntil) return;
+    running = true;
+    try {
+      for (const job of [checkVersions, checkExploits]) {
+        try { await job(); health.lastOk = Date.now(); health.lastError = null; }
+        catch (e) {
+          if (e.code === 429) {
+            health.backoffUntil = Date.now() + (e.retryAfter ?? 120) * 1000;
+            health.lastError = 'Rate limited by WEAO';
+            break;
+          }
+          health.lastError = e.message;
+          console.error(`${job.name} failed:`, e.message);
+        }
+      }
+    } finally { running = false; }
+  }
+
+  function start() {
+    setTimeout(tick, 5000);
+    setInterval(tick, POLL_MS);
+  }
+
+  // ------------------------------------------------------------
+  //  Slash commands
+  // ------------------------------------------------------------
+
+  const NEEDED = [
+    [PermissionFlagsBits.ViewChannel, 'View Channel'],
+    [PermissionFlagsBits.SendMessages, 'Send Messages'],
+    [PermissionFlagsBits.AttachFiles, 'Attach Files'],
+  ];
+
+  async function missingPerms(i, channel) {
+    const me = await i.guild.members.fetchMe();
+    const perms = channel.permissionsFor(me);
+    if (!perms) return ['View Channel'];
+    return NEEDED.filter(([flag]) => !perms.has(flag)).map(([, n]) => n);
+  }
+
+  const commands = {
+    async 'roblox-channel'(i) {
+      const picks = PKEYS.map(p => [p, i.options.getChannel(PLATFORMS[p].opt)]).filter(([, c]) => c);
+      const off = i.options.getBoolean('off');
+      const cfg = guildCfg(i.guildId);
+      cfg.roblox ??= {};
+
+      if (off) {
+        const targets = picks.length ? picks.map(([p]) => p) : Object.keys(cfg.roblox);
+        if (!targets.length) return fail(i, 'Nothing is configured, so there is nothing to turn off.');
+        for (const p of targets) delete cfg.roblox[p];
+        config.save();
+        return send(i, card({
+          tag: 'Setup', title: 'Roblox updates turned off',
+          body: `Stopped tracking: ${targets.map(p => PLATFORMS[p].label).join(', ')}.`,
+        }), { ephemeral: true });
+      }
+
+      if (!picks.length) {
+        const lines = PKEYS.map(p => [`${PLATFORMS[p].emoji} ${PLATFORMS[p].label}`, cfg.roblox[p] ? `<#${cfg.roblox[p]}>` : '`not set`']);
+        return send(i, card({
+          tag: 'Setup', title: 'Roblox update channels',
+          body: 'Pick a channel per platform to get a message whenever Roblox updates there.',
+          fields: [...lines, ['Watcher', health.lastError ? `⚠️ ${health.lastError}` : health.lastOk ? `✅ last check ${ts(health.lastOk)}` : '⏳ waiting for first check']],
+          footer: 'Example: /roblox-channel windows:#roblox-updates ios:#mobile-updates',
+        }), { ephemeral: true });
+      }
+
+      await i.deferReply({ flags: EPHEMERAL });
+      let snap;
+      try { snap = await fetchVersions(); }
+      catch (e) { return fail(i, e.code === 429 ? 'WEAO is rate limiting me right now. Try again in a couple of minutes.' : 'Could not reach WEAO, so I cannot verify the setup. Nothing was saved.'); }
+
+      const results = [];
+      for (const [p, channel] of picks) {
+        const label = PLATFORMS[p].label;
+        if (!channel.isTextBased() || channel.isVoiceBased?.()) { results.push(`❌ **${label}**: ${channel} is not a text channel.`); continue; }
+        const missing = await missingPerms(i, channel);
+        if (missing.length) { results.push(`❌ **${label}**: I'm missing **${missing.join(', ')}** in ${channel}.`); continue; }
+        if (!snap.current[p]) { results.push(`❌ **${label}**: WEAO returned no version for this platform right now.`); continue; }
+        try {
+          const rendered = await overviewCard(p, snap);
+          await postTo(channel.id, rendered.card, rendered.buf, 'update.png');
+          cfg.roblox[p] = channel.id;
+          results.push(`✅ **${label}**: overview sent to ${channel}.`);
+        } catch (e) {
+          console.error('Setup post failed:', e.message);
+          results.push(`❌ **${label}**: could not post in ${channel} (${e.message}).`);
+        }
+      }
+      config.save();
+
+      // Seed the baseline for newly watched platforms so the first poll does not fire a fake "update".
+      const prev = (state.data.versions ??= { current: {}, future: {}, past: {} });
+      state.data.history ??= {};
+      for (const [p] of picks) {
+        if (cfg.roblox[p] && !prev.current[p] && snap.current[p]) {
+          prev.current[p] = snap.current[p];
+          if (snap.future?.[p]) prev.future[p] = snap.future[p];
+          if (snap.past?.[p]) prev.past[p] = snap.past[p];
+          state.data.history[p] = [snap.current[p].version];
+        }
+      }
+      state.save();
+
+      const ok = results.filter(r => r.startsWith('✅')).length;
+      return send(i, card({
+        tag: 'Setup', title: ok === results.length ? 'Roblox updates are live' : ok ? 'Partly set up' : 'Setup failed',
+        body: results.join('\n'),
+        footer: ok ? 'You will get a message in each channel on every Roblox update, future build and rollback' : 'Fix the issues above and run the command again',
+      }));
+    },
+
+    async 'exp-update'(i) {
+      const channel = i.options.getChannel('channel');
+      const off = i.options.getBoolean('off');
+      const cfg = guildCfg(i.guildId);
+
+      if (off) {
+        if (!cfg.exploits) return fail(i, 'Exploit updates are not turned on here.');
+        delete cfg.exploits;
+        config.save();
+        return send(i, card({ tag: 'Setup', title: 'Exploit updates turned off', body: 'No more exploit update messages will be sent.' }), { ephemeral: true });
+      }
+      if (!channel) {
+        return send(i, card({
+          tag: 'Setup', title: 'Exploit update channel',
+          body: 'Pick a channel to get a message whenever an executor updates.',
+          fields: [
+            ['Channel', cfg.exploits ? `<#${cfg.exploits}>` : '`not set`'],
+            ['Watcher', health.lastError ? `⚠️ ${health.lastError}` : health.lastOk ? `✅ last check ${ts(health.lastOk)}` : '⏳ waiting for first check'],
+          ],
+          footer: 'Example: /exp-update channel:#exploit-updates',
+        }), { ephemeral: true });
+      }
+
+      await i.deferReply({ flags: EPHEMERAL });
+      if (!channel.isTextBased() || channel.isVoiceBased?.()) return fail(i, `${channel} is not a text channel.`);
+      const missing = await missingPerms(i, channel);
+      if (missing.length) return fail(i, `I'm missing **${missing.join(', ')}** in ${channel}.`);
+      let list;
+      try { list = await fetchExploits(); }
+      catch (e) { return fail(i, e.code === 429 ? 'WEAO is rate limiting me right now. Try again in a couple of minutes.' : 'Could not reach WEAO, so I cannot verify the setup. Nothing was saved.'); }
+      if (!list.length) return fail(i, 'WEAO returned no exploits right now. Nothing was saved.');
+      try {
+        const rendered = await exploitOverviewCard(list);
+        await postTo(channel.id, rendered.card, rendered.buf, 'update.png');
+      } catch (e) {
+        console.error('Setup post failed:', e.message);
+        return fail(i, `Could not post in ${channel} (${e.message}). Nothing was saved.`);
+      }
+      cfg.exploits = channel.id;
+      config.save();
+      if (!state.data.exploits) { state.data.exploits = snapshotExploits(list); state.save(); }
+      return send(i, card({
+        tag: 'Setup', title: 'Exploit updates are live',
+        body: `✅ Overview sent to ${channel}. Tracking ${list.length} executors.`,
+        footer: 'Every executor update will arrive with its changelog',
+      }));
+    },
+
+    async changelog(i) {
+      await i.deferReply();
+      const wanted = i.options.getString('exploit').trim();
+      const count = i.options.getInteger('count') ?? 1;
+      try {
+        let list = exploitCache;
+        if (!list.length) list = await fetchExploits();
+        const match = list.find(e => e.key === wanted.toLowerCase())
+          ?? list.find(e => e.title.toLowerCase().replace(/[^a-z0-9]/g, '') === wanted.toLowerCase().replace(/[^a-z0-9]/g, ''));
+        const title = match?.title ?? wanted;
+        const j = await fetchChangelogs(title);
+        if (!j) return fail(i, `No changelog data found for **${title}**. Check the name and try again.`);
+        const picked = pickEntries(j.changelogs, match?.version, count);
+        const shown = j.displayName ?? title;
+        const buttons = [{ label: 'WEAO', url: 'https://weao.xyz' }];
+        if (match?.website) buttons.unshift({ label: 'Website', emoji: '🌐', url: match.website });
+        if (!picked.length) {
+          return send(i, card({
+            tag: 'Changelog', title: shown,
+            body: 'No changelogs have been published for this executor yet.',
+            fields: [['Entries', code(j.count ?? 0)], ...(match?.version ? [['Current version', code(match.version)]] : []), ...(j.trackerId ? [['Tracker ID', code(j.trackerId)]] : [])],
+            buttons,
+          }));
+        }
+        return send(i, card({
+          tag: 'Changelog', title: `${shown} changelog`,
+          body: match ? `${exploitStatus(match).icon} ${exploitStatus(match).label}${match.version ? `  ·  ${code(match.version)}` : ''}` : undefined,
+          blocks: picked.map(en => `${en.version ? `**${en.version}**` : '**Update**'}${en.at ? `  ${ts(en.at)}` : ''}\n\`\`\`\n${clip(en.text.replace(/`/g, "'"), 900)}\n\`\`\``),
+          buttons,
+          footer: `${j.count ?? j.changelogs.length} entr${(j.count ?? j.changelogs.length) === 1 ? 'y' : 'ies'}${j.trackerId ? ` · tracker ${j.trackerId}` : ''}`,
+        }));
+      } catch (e) {
+        return fail(i, e.code === 429 ? 'WEAO is rate limiting me, try again in a bit.' : 'Could not load that changelog right now.');
+      }
+    },
+  };
+
+  async function autocomplete(i) {
+    const q = i.options.getFocused().toLowerCase();
+    let list = exploitCache;
+    if (!list.length) { try { list = await fetchExploits(); } catch { list = []; } }
+    const out = list
+      .filter(e => !q || e.title.toLowerCase().includes(q))
+      .slice(0, 25)
+      .map(e => ({ name: e.title.slice(0, 100), value: e.title.slice(0, 100) }));
+    // Let people type any name, even one that is not in the cache.
+    if (q && !out.length) out.push({ name: i.options.getFocused().slice(0, 100), value: i.options.getFocused().slice(0, 100) });
+    return i.respond(out.slice(0, 25));
+  }
+
+  // exposed for tests
+  const internals = { normSet, normExploit, pickEntries, diffVersions, diffExploits, scanMeta, parseDate, downloadUrl, robloxCard, overviewCard, exploitCard, statusCard, exploitOverviewCard, state, config, checkVersions, checkExploits, fetchVersions };
+  return { commands, autocomplete, start, internals };
+};

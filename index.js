@@ -5,7 +5,7 @@ const {
   Client, GatewayIntentBits, Events, MessageFlags, ActivityType, ComponentType, PermissionFlagsBits,
   ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SeparatorSpacingSize,
   MediaGalleryBuilder, MediaGalleryItemBuilder, SectionBuilder, ThumbnailBuilder,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
 } = require('discord.js');
 
 // Only the Guilds intent is needed: everything runs on slash commands and buttons.
@@ -53,6 +53,8 @@ const TAG_ICON = {
   Roblox: '🎮', 'Exploit status': '📡', Exploits: '📡', Poll: '📊', Giveaway: '🎁',
   'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
   Help: '📖', Error: '⚠️', Confirmation: '❓',
+  'Roblox update': '🔄', Rollback: '⏪', 'Future build': '🧪', 'Exploit update': '⚡',
+  Changelog: '📝', Setup: '🛠️',
 };
 
 const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
@@ -342,6 +344,9 @@ const HELP = {
   roblox: ['🎮 Roblox', [
     ['/check', 'Full status report for one exploit'], ['/exploits', 'Status overview of every tracked exploit'],
     ['/roblox-version', 'Current Roblox version hash'],
+    ['/roblox-channel', 'Auto-post Roblox updates, future builds and rollbacks per platform'],
+    ['/exp-update', 'Auto-post executor updates with changelogs'],
+    ['/changelog', 'Read the changelog of any executor'],
   ]],
   community: ['🎉 Community', [
     ['/poll', 'Live poll with vote buttons'], ['/giveaway', 'Giveaway with an Enter button'],
@@ -512,6 +517,7 @@ client.once(Events.ClientReady, (c) => {
   rotatePresence();
   setInterval(rotatePresence, 30000);
   for (const id of Object.keys(giveaways.data)) schedule(id);
+  watchers.start();
 });
 
 // ============================================================
@@ -864,6 +870,13 @@ const commands = {
   async rat(i) { await i.deferReply(); try { return send(i, await buildAnimal('rat')); } catch (e) { return fail(i, e.message); } },
 };
 
+// Roblox / exploit watchers (their own file: watchers.js + banner.js)
+const watchers = require('./watchers')({
+  client, card, send, fail, store, code, ts, clip, bar,
+  V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder,
+});
+Object.assign(commands, watchers.commands);
+
 // ============================================================
 //  Button router
 // ============================================================
@@ -955,8 +968,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) return await onCommand(interaction);
     if (interaction.isButton()) return await onButton(interaction);
+    if (interaction.isAutocomplete()) return await watchers.autocomplete(interaction);
   } catch (err) {
     console.error(`Interaction failed (${interaction.commandName ?? interaction.customId}):`, err);
+    if (interaction.isAutocomplete()) return;
     try { await fail(interaction, 'Something went wrong running that.'); } catch {}
   }
 });
