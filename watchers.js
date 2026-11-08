@@ -316,9 +316,9 @@ module.exports = function createWatchers(ctx) {
   // ------------------------------------------------------------
 
   function exploitStatus(e) {
-    if (!e.updateStatus) return { icon: '🔴', label: 'Outdated', color: '#ff6b81' };
-    if (e.detected) return { icon: '🟡', label: 'Updated, but detected', color: '#ffd24d' };
-    return { icon: '🟢', label: 'Online and undetected', color: '#3ddc84' };
+    if (!e.updateStatus) return { icon: '', label: 'Outdated', color: '#ff6b81' };
+    if (e.detected) return { icon: '', label: 'Updated, but detected', color: '#ffd24d' };
+    return { icon: '', label: 'Online and undetected', color: '#3ddc84' };
   }
 
   async function exploitCard(e, prev, changelogText) {
@@ -332,7 +332,7 @@ module.exports = function createWatchers(ctx) {
       ['Updated', e.updatedDate ? (parseDate(e.updatedDate) ? `${ts(parseDate(e.updatedDate), 'f')} (${ts(parseDate(e.updatedDate))})` : e.updatedDate) : 'Just now'],
       ['Platform', e.platform ?? 'N/A'],
       ['Pricing', e.free ? 'Free' : 'Paid'],
-      ['Detection', e.detected ? '🟡 Detected' : '🟢 Undetected'],
+      ['Detection', e.detected ? 'Detected' : 'Undetected'],
       ...(meter(e.sunc) ? [['sUNC', meter(e.sunc)]] : []),
       ...(meter(e.unc) ? [['UNC', meter(e.unc)]] : []),
       ...(yn(e.raknet) ? [['Raknet', yn(e.raknet)]] : []),
@@ -340,11 +340,11 @@ module.exports = function createWatchers(ctx) {
     ];
     const blocks = [];
     blocks.push(changelogText
-      ? `**📝 Changelog**\n\`\`\`\n${clip(changelogText.replace(/`/g, "'"), 900)}\n\`\`\``
-      : '**📝 Changelog**\n-# No changelog published for this update yet. Try `/changelog` later.');
+      ? `**Changelog**\n\`\`\`\n${clip(changelogText.replace(/`/g, "'"), 900)}\n\`\`\``
+      : '**Changelog**\n-# No changelog published for this update yet. Try `/changelog` later.');
     const buttons = [];
-    if (e.website) buttons.push({ label: 'Website', emoji: '🌐', url: e.website });
-    if (e.discord) buttons.push({ label: 'Discord', emoji: '💬', url: e.discord });
+    if (e.website) buttons.push({ label: 'Website', url: e.website });
+    if (e.discord) buttons.push({ label: 'Discord', url: e.discord });
     buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
 
     const buf = await banner.exploit({
@@ -360,7 +360,7 @@ module.exports = function createWatchers(ctx) {
       buf,
       card: card({
         tag: 'Exploit update', title: `${e.title} was updated`,
-        body: `${st.icon} **${st.label}**`,
+        body: `**${st.label}**`,
         image: buf ? 'attachment://update.png' : undefined,
         blocks, fields, buttons, footer: 'Powered by WEAO · checked every minute',
       }),
@@ -369,16 +369,16 @@ module.exports = function createWatchers(ctx) {
 
   async function statusCard(changes) {
     const groups = [
-      ['🔴 Went outdated', changes.outdated, '#ff6b81'],
-      ['🟢 Back online', changes.online, '#3ddc84'],
-      ['🟡 Now detected', changes.detected, '#ffd24d'],
-      ['🔵 No longer detected', changes.undetected, '#4da3ff'],
+      ['Went outdated', changes.outdated, '#ff6b81'],
+      ['Back online', changes.online, '#3ddc84'],
+      ['Now detected', changes.detected, '#ffd24d'],
+      ['No longer detected', changes.undetected, '#4da3ff'],
     ].filter(([, l]) => l.length);
     const total = groups.reduce((n, [, l]) => n + l.length, 0);
     const buf = await banner.exploit({
       kind: 'status', name: 'Status changes', version: `${total} executor${total === 1 ? '' : 's'}`,
       sub: 'WEAO STATUS TRACKER',
-      chips: groups.slice(0, 3).map(([h, l, c]) => ({ text: `${l.length} ${h.replace(/^\S+\s/, '').toLowerCase()}`, color: c })),
+      chips: groups.slice(0, 3).map(([h, l, c]) => ({ text: `${l.length} ${h.toLowerCase()}`, color: c })),
     });
     return {
       buf,
@@ -395,14 +395,14 @@ module.exports = function createWatchers(ctx) {
 
   async function exploitOverviewCard(list) {
     const groups = [
-      ['🟢 Online and undetected', list.filter(e => e.updateStatus && !e.detected)],
-      ['🟡 Updated, but detected', list.filter(e => e.updateStatus && e.detected)],
-      ['🔴 Outdated', list.filter(e => !e.updateStatus)],
+      ['Online and undetected', list.filter(e => e.updateStatus && !e.detected), 'online', '#3ddc84'],
+      ['Updated, but detected', list.filter(e => e.updateStatus && e.detected), 'detected', '#ffd24d'],
+      ['Outdated', list.filter(e => !e.updateStatus), 'outdated', '#ff6b81'],
     ].filter(([, l]) => l.length);
     const buf = await banner.exploit({
       kind: 'tracking', name: 'Exploit tracker', version: `${list.length} executors`,
       sub: 'TRACKING ENABLED',
-      chips: groups.map(([h, l], n) => ({ text: `${l.length} ${['online', 'detected', 'outdated'][['🟢', '🟡', '🔴'].indexOf(h.split(' ')[0])]}`, color: ['#3ddc84', '#ffd24d', '#ff6b81'][['🟢', '🟡', '🔴'].indexOf(h.split(' ')[0])] })),
+      chips: groups.map(([, l, tag, color]) => ({ text: `${l.length} ${tag}`, color })),
     });
     return {
       buf,
@@ -494,14 +494,19 @@ module.exports = function createWatchers(ctx) {
     }
   }
 
+  const normVersion = (v) => (typeof v === 'string' ? v.trim().toLowerCase().replace(/^v/, '') : v);
+
   function diffExploits(prev, list) {
     const updates = [];
     const changes = { outdated: [], online: [], detected: [], undetected: [] };
     for (const e of list) {
       const old = prev[e.key];
       if (!old) continue;
-      const versionChanged = e.version && old.version !== e.version;
-      const dateChanged = e.updatedDate && old.updatedDate && old.updatedDate !== e.updatedDate;
+      const versionChanged = !!e.version && normVersion(old.version) !== normVersion(e.version);
+      // updatedDate is noisy — WEAO reformats/refreshes it on some trackers (Delta included)
+      // even when nothing actually shipped. Only trust it as a change signal when the tracker
+      // exposes no version at all, since then it's the only thing we have to go on.
+      const dateChanged = !e.version && !!e.updatedDate && !!old.updatedDate && old.updatedDate !== e.updatedDate;
       if (versionChanged || dateChanged) { updates.push({ e, old }); continue; }
       if (old.updateStatus && !e.updateStatus) changes.outdated.push(e);
       else if (!old.updateStatus && e.updateStatus) changes.online.push(e);
