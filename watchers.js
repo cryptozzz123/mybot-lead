@@ -527,6 +527,7 @@ module.exports = function createWatchers(ctx) {
     const prev = state.data.exploits;
     if (!prev) { state.data.exploits = snapshotExploits(list); state.save(); return; }
     const { updates, changes } = diffExploits(prev, list);
+    for (const { e, old } of updates) console.log(`[exploit-update] ${e.title}: ${old.version} -> ${e.version} (pid ${process.pid})`);
     state.data.exploits = { ...prev, ...snapshotExploits(list) };
     state.save();
 

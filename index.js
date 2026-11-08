@@ -21,8 +21,16 @@ const UA = { 'User-Agent': 'WEAO-3PService' };
 //  Storage (JSON files next to this script)
 // ============================================================
 
+// Set DATA_DIR to your Railway volume's mount path (e.g. /data) once it's attached.
+// Falls back to __dirname so this still runs with no volume — but then every
+// redeploy/re-upload of the repo wipes or overwrites these files, which is the
+// Delta spam bug: a stale state.json sitting in your local folder gets re-pushed
+// and overwrites the live container's real state.
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch { /* already exists */ }
+
 function store(file, fallback) {
-  const p = path.join(__dirname, file);
+  const p = path.join(DATA_DIR, file);
   const read = () => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
   const box = { data: read() };
   const save = () => {
