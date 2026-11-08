@@ -18,7 +18,7 @@ const DESKTOP = PKEYS.filter(p => PLATFORMS[p].desktop);
 module.exports = function createWatchers(ctx) {
   const {
     client, card, send, fail, store, code, ts, clip, bar,
-    V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder,
+    V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder, TextDisplayBuilder,
   } = ctx;
 
   const config = store('watch.json', {});   // { [guildId]: { roblox: {Windows: channelId, ...}, exploits: channelId } }
@@ -112,7 +112,7 @@ module.exports = function createWatchers(ctx) {
     const title = String(d.title ?? d.name ?? d.displayName ?? 'Unknown');
     const link = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
     return {
-      key: title.toLowerCase(),
+      key: `${title.toLowerCase()}::${String(d.platform ?? '').toLowerCase()}`,
       title,
       version: d.version ?? null,
       updatedDate: d.updatedDate ?? d.updated ?? null,
@@ -135,6 +135,12 @@ module.exports = function createWatchers(ctx) {
     const data = await weaoGet('/status/exploits');
     const all = Array.isArray(data) ? data : Object.values(data ?? {});
     const list = all.filter(e => e && typeof e === 'object' && (e.title || e.name)).map(normExploit);
+    const used = new Map();
+    for (const e of list) {
+      const n = (used.get(e.key) ?? 0) + 1;
+      used.set(e.key, n);
+      if (n > 1) e.key = `${e.key}#${n}`;
+    }
     if (list.length) exploitCache = list;
     return list;
   }
@@ -173,9 +179,9 @@ module.exports = function createWatchers(ctx) {
     if (typeof text !== 'string') {
       text = Object.values(en).filter(v => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? null;
     }
-    const rawAt = en.date ?? en.timestamp ?? en.createdAt ?? en.updatedDate ?? en.at ?? en.time ?? null;
+    const rawAt = en.date ?? en.timestamp ?? en.createdAt ?? en.updatedAt ?? en.created_at ?? en.updatedDate ?? en.at ?? en.time ?? null;
     let at = typeof rawAt === 'number' ? (rawAt < 4e10 ? rawAt * 1000 : rawAt) : parseDate(rawAt);
-    return { text, version: en.version ?? en.newVersion ?? null, at: at ?? null };
+    return { text, version: en.version ?? en.newVersion ?? en.exploitVersion ?? en.versionNumber ?? en.ver ?? null, at: at ?? null };
   }
 
   function pickEntries(entries, version, count = 1) {
@@ -207,10 +213,14 @@ module.exports = function createWatchers(ctx) {
     return buf ? new AttachmentBuilder(buf, { name }) : null;
   }
 
-  async function postTo(channelId, c, buf, name = 'update.png') {
+  async function postTo(channelId, c, buf, name = 'update.png', roleId = null) {
     const channel = await client.channels.fetch(channelId);
     const file = await attach(buf, name);
-    await channel.send({ components: [c], files: file ? [file] : [], flags: V2, allowedMentions: NO_PINGS });
+    const components = roleId ? [new TextDisplayBuilder().setContent(`<@&${roleId}>`), c] : [c];
+    await channel.send({
+      components, files: file ? [file] : [], flags: V2,
+      allowedMentions: roleId ? { parse: [], roles: [roleId] } : NO_PINGS,
+    });
   }
 
   // ------------------------------------------------------------
@@ -359,7 +369,7 @@ module.exports = function createWatchers(ctx) {
     return {
       buf,
       card: card({
-        tag: 'Exploit update', title: `${e.title} was updated`,
+        tag: 'Exploit update', title: `${e.title} updated${e.platform ? ` on ${e.platform}` : ''}`,
         body: `**${st.label}**`,
         image: buf ? 'attachment://update.png' : undefined,
         blocks, fields, buttons, footer: 'Powered by WEAO · checked every minute',
@@ -423,9 +433,9 @@ module.exports = function createWatchers(ctx) {
 
   const guildCfg = (id) => (config.data[id] ??= {});
 
-  async function deliver(channelId, rendered, onDead) {
+  async function deliver(channelId, rendered, onDead, roleId = null) {
     try {
-      await postTo(channelId, rendered.card, rendered.buf);
+      await postTo(channelId, rendered.card, rendered.buf, 'update.png', roleId);
       return true;
     } catch (e) {
       console.error(`Could not post to ${channelId}: ${e.message}`);
@@ -494,66 +504,159 @@ module.exports = function createWatchers(ctx) {
     }
   }
 
-  const normVersion = (v) => (typeof v === 'string' ? v.trim().toLowerCase().replace(/^v/, '') : v);
+  // ----- exploit change detection -----
+  const CONFIRM = 2;                 // a change must show up on this many polls in a row before it counts
+  const HOLD_MS = 4 * 60 * 1000;     // how long an update waits for its changelog before posting without one
+  const MAX_CARDS = 6;               // cards per minute, the rest wait in the queue
 
-  function diffExploits(prev, list) {
+  const verNorm = (v) => (v == null ? '' : String(v).trim().toLowerCase().replace(/^v(?=\d)/, ''));
+  const hashText = (t) => { let h = 5381; for (let n = 0; n < t.length; n++) h = ((h * 33) ^ t.charCodeAt(n)) >>> 0; return h.toString(36); };
+  const snap = (e) => ({ title: e.title, version: e.version, updatedDate: e.updatedDate, updateStatus: e.updateStatus, detected: e.detected });
+
+  function seedExploits(list) {
+    state.data.exploits = Object.fromEntries(list.map(e => [e.key, snap(e)]));
+    state.data.announced = Object.fromEntries(list.map(e => [e.key, e.version ? [verNorm(e.version)] : []]));
+    state.data.pending = {};
+    state.save();
+  }
+
+  // Compares the fresh list with the last confirmed one. Only a changed *version* counts as an update,
+  // a date moving on its own never does, a version that was already announced is never announced again,
+  // and every change has to repeat on consecutive polls so a flickering API cannot spam the channel.
+  function processExploits(list) {
+    const prev = state.data.exploits ?? {};
+    const pend = (state.data.pending ??= {});
+    const ann = (state.data.announced ??= {});
+    const next = {};
     const updates = [];
     const changes = { outdated: [], online: [], detected: [], undetected: [] };
+
     for (const e of list) {
       const old = prev[e.key];
-      if (!old) continue;
-      const versionChanged = !!e.version && normVersion(old.version) !== normVersion(e.version);
-      // updatedDate is noisy — WEAO reformats/refreshes it on some trackers (Delta included)
-      // even when nothing actually shipped. Only trust it as a change signal when the tracker
-      // exposes no version at all, since then it's the only thing we have to go on.
-      const dateChanged = !e.version && !!e.updatedDate && !!old.updatedDate && old.updatedDate !== e.updatedDate;
-      if (versionChanged || dateChanged) { updates.push({ e, old }); continue; }
-      if (old.updateStatus && !e.updateStatus) changes.outdated.push(e);
-      else if (!old.updateStatus && e.updateStatus) changes.online.push(e);
-      if (old.detected !== e.detected) (e.detected ? changes.detected : changes.undetected).push(e);
+      if (!old) { next[e.key] = snap(e); ann[e.key] = e.version ? [verNorm(e.version)] : []; continue; }
+      const p = (pend[e.key] ??= {});
+      const seen = (ann[e.key] ??= []);
+      if (old.version && !seen.includes(verNorm(old.version))) seen.push(verNorm(old.version));
+
+      let { version, updatedDate, updateStatus, detected } = old;
+      let updated = false;
+
+      if (e.version && verNorm(e.version) !== verNorm(old.version)) {
+        p.ver = p.ver?.v === e.version ? { v: e.version, n: p.ver.n + 1 } : { v: e.version, n: 1 };
+        if (p.ver.n >= CONFIRM) {
+          if (!seen.includes(verNorm(e.version))) {
+            updates.push({ e, old: { version: old.version } });
+            updated = true;
+            seen.push(verNorm(e.version));
+            if (seen.length > 8) seen.shift();
+          }
+          version = e.version;
+          updatedDate = e.updatedDate ?? updatedDate;
+          delete p.ver;
+        }
+      } else {
+        delete p.ver;
+        if (e.version) version = e.version;
+        updatedDate = e.updatedDate ?? updatedDate;
+      }
+
+      if (e.updateStatus !== old.updateStatus || e.detected !== old.detected) {
+        p.st = p.st && p.st.u === e.updateStatus && p.st.d === e.detected ? { ...p.st, n: p.st.n + 1 } : { u: e.updateStatus, d: e.detected, n: 1 };
+        if (p.st.n >= CONFIRM) {
+          if (!updated) {
+            if (old.updateStatus && !e.updateStatus) changes.outdated.push(e);
+            else if (!old.updateStatus && e.updateStatus) changes.online.push(e);
+            if (old.detected !== e.detected) (e.detected ? changes.detected : changes.undetected).push(e);
+          }
+          updateStatus = e.updateStatus;
+          detected = e.detected;
+          delete p.st;
+        }
+      } else delete p.st;
+
+      if (!p.ver && !p.st) delete pend[e.key];
+      next[e.key] = { title: e.title, version, updatedDate, updateStatus, detected };
     }
+    state.data.exploits = { ...prev, ...next };
     return { updates, changes };
   }
 
-  const snapshotExploits = (list) => Object.fromEntries(list.map(e => [e.key, {
-    title: e.title, version: e.version, updatedDate: e.updatedDate, updateStatus: e.updateStatus, detected: e.detected,
-  }]));
+  async function broadcastExploit(rendered) {
+    for (const cfg of Object.values(config.data)) {
+      if (!cfg.exploits) continue;
+      await deliver(cfg.exploits, rendered, () => { delete cfg.exploits; config.save(); }, cfg.exploitsRole ?? null);
+    }
+  }
 
   async function checkExploits() {
     if (!hasWatchers('exploits')) return;
     const list = await fetchExploits();
     if (!list.length) return;
-    state.reload();
-    const prev = state.data.exploits;
-    if (!prev) { state.data.exploits = snapshotExploits(list); state.save(); return; }
-    const { updates, changes } = diffExploits(prev, list);
-    for (const { e, old } of updates) console.log(`[exploit-update] ${e.title}: ${old.version} -> ${e.version} (pid ${process.pid})`);
-    state.data.exploits = { ...prev, ...snapshotExploits(list) };
+    try { state.reload?.(); } catch { /* keep memory copy */ }
+    if (!state.data.exploits) { seedExploits(list); return; }
+    const { updates, changes } = processExploits(list);
+    for (const { e, old } of updates) console.log(`[exploit-update] ${e.title} ${e.platform ?? ''} ${old.version} -> ${e.version} (pid ${process.pid})`);
+    const queue = (state.data.queue ??= []);
+    for (const { e, old } of updates) queue.push({ key: e.key, e, old, firstAt: Date.now() });
     state.save();
-
-    const targets = Object.values(config.data).filter(c => c.exploits);
-    const send1 = async (rendered) => {
-      for (const cfg of targets) await deliver(cfg.exploits, rendered, () => { delete cfg.exploits; config.save(); });
-    };
-
-    const MAX_CARDS = 6;
-    for (const { e, old } of updates.slice(0, MAX_CARDS)) {
-      let text = null;
-      try {
-        const j = await fetchChangelogs(e.title);
-        text = j ? pickEntries(j.changelogs, e.version, 1)[0]?.text ?? null : null;
-      } catch (err) { console.error('Changelog fetch failed:', err.message); }
-      try { await send1(await exploitCard(e, old, text)); } catch (err) { console.error('Exploit card failed:', err); }
-    }
-    if (updates.length > MAX_CARDS) {
-      const rest = updates.slice(MAX_CARDS).map(u => u.e.title).join(', ');
-      try {
-        await send1({ buf: null, card: card({ tag: 'Exploit update', title: `${updates.length - MAX_CARDS} more updated`, body: clip(rest, 900), footer: 'Use /changelog to read what changed' }) });
-      } catch (err) { console.error(err); }
-    }
     if (Object.values(changes).some(l => l.length)) {
-      try { await send1(await statusCard(changes)); } catch (err) { console.error('Status card failed:', err); }
+      try { await broadcastExploit(await statusCard(changes)); } catch (err) { console.error('Status card failed:', err); }
     }
+  }
+
+  // The changelog entry that belongs to this update, or null if it is not published yet.
+  function freshEntry(j, item) {
+    const infos = (j.changelogs ?? []).map(entryInfo).filter(x => x.text);
+    if (!infos.length) return null;
+    const v = verNorm(item.e.version);
+    const byVersion = infos.find(x => x.version && verNorm(x.version) === v);
+    if (byVersion) return byVersion;
+    if (infos.some(x => x.version)) return null;            // entries carry versions, none is ours yet
+    const dated = infos.filter(x => x.at).sort((a, b) => b.at - a.at);
+    if (dated.length) {
+      const ref = parseDate(item.e.updatedDate) ?? item.firstAt;
+      return dated[0].at >= ref - 6 * 3600 * 1000 ? dated[0] : null;
+    }
+    const known = new Set(state.data.sigs?.[item.key] ?? []);
+    const fresh = infos.filter(x => !known.has(hashText(x.text)));
+    if (!fresh.length) return null;
+    return known.size ? fresh[0] : infos[0];
+  }
+
+  function rememberChangelog(key, j) {
+    if (!j) return;
+    (state.data.sigs ??= {})[key] = (j.changelogs ?? []).map(entryInfo).filter(x => x.text).map(x => hashText(x.text)).slice(0, 40);
+  }
+
+  // Sends queued updates once their changelog exists, or after HOLD_MS without one.
+  async function processQueue() {
+    const queue = state.data.queue;
+    if (!queue?.length) return;
+    const keep = [];
+    const cache = new Map();
+    let sent = 0;
+    let n = 0;
+    try {
+      for (; n < queue.length; n++) {
+        const item = queue[n];
+        if (sent >= MAX_CARDS) { keep.push(item); continue; }
+        if (!cache.has(item.e.title)) cache.set(item.e.title, await fetchChangelogs(item.e.title));
+        const j = cache.get(item.e.title);
+        const entry = j ? freshEntry(j, item) : null;
+        if (!entry && Date.now() - item.firstAt < HOLD_MS) { keep.push(item); continue; }
+        try { await broadcastExploit(await exploitCard(item.e, item.old, entry?.text ?? null)); }
+        catch (err) { console.error('Exploit card failed:', err); }
+        rememberChangelog(item.key, j);
+        sent++;
+      }
+    } catch (err) {
+      keep.push(...queue.slice(n));
+      state.data.queue = keep;
+      state.save();
+      throw err;
+    }
+    state.data.queue = keep;
+    state.save();
   }
 
   let running = false;
@@ -561,7 +664,7 @@ module.exports = function createWatchers(ctx) {
     if (running || Date.now() < health.backoffUntil) return;
     running = true;
     try {
-      for (const job of [checkVersions, checkExploits]) {
+      for (const job of [checkVersions, checkExploits, processQueue]) {
         try { await job(); health.lastOk = Date.now(); health.lastError = null; }
         catch (e) {
           if (e.code === 429) {
@@ -673,24 +776,35 @@ module.exports = function createWatchers(ctx) {
 
     async 'exp-update'(i) {
       const channel = i.options.getChannel('channel');
+      const role = i.options.getRole('role');
       const off = i.options.getBoolean('off');
       const cfg = guildCfg(i.guildId);
 
       if (off) {
         if (!cfg.exploits) return fail(i, 'Exploit updates are not turned on here.');
         delete cfg.exploits;
+        delete cfg.exploitsRole;
         config.save();
         return send(i, card({ tag: 'Setup', title: 'Exploit updates turned off', body: 'No more exploit update messages will be sent.' }), { ephemeral: true });
       }
+
+      if (!channel && role) {
+        if (!cfg.exploits) return fail(i, 'Pick a channel first: /exp-update channel:#your-channel role:@role');
+        cfg.exploitsRole = role.id;
+        config.save();
+        return send(i, card({ tag: 'Setup', title: 'Ping role updated', body: `Exploit updates in <#${cfg.exploits}> will now ping ${role}.` }), { ephemeral: true });
+      }
+
       if (!channel) {
         return send(i, card({
           tag: 'Setup', title: 'Exploit update channel',
-          body: 'Pick a channel to get a message whenever an executor updates.',
+          body: 'Pick a channel to get a message whenever an executor updates, with its changelog.',
           fields: [
             ['Channel', cfg.exploits ? `<#${cfg.exploits}>` : '`not set`'],
+            ['Ping role', cfg.exploitsRole ? `<@&${cfg.exploitsRole}>` : '`none`'],
             ['Watcher', health.lastError ? `⚠️ ${health.lastError}` : health.lastOk ? `✅ last check ${ts(health.lastOk)}` : '⏳ waiting for first check'],
           ],
-          footer: 'Example: /exp-update channel:#exploit-updates',
+          footer: 'Example: /exp-update channel:#exploit-updates role:@Exploit Update',
         }), { ephemeral: true });
       }
 
@@ -702,6 +816,15 @@ module.exports = function createWatchers(ctx) {
       try { list = await fetchExploits(); }
       catch (e) { return fail(i, e.code === 429 ? 'WEAO is rate limiting me right now. Try again in a couple of minutes.' : 'Could not reach WEAO, so I cannot verify the setup. Nothing was saved.'); }
       if (!list.length) return fail(i, 'WEAO returned no exploits right now. Nothing was saved.');
+
+      const roleId = role?.id ?? cfg.exploitsRole ?? null;
+      let pingWarning = '';
+      if (role && !role.mentionable) {
+        const me = await i.guild.members.fetchMe();
+        if (!channel.permissionsFor(me)?.has(PermissionFlagsBits.MentionEveryone)) {
+          pingWarning = `\n⚠️ ${role} is not mentionable and I lack **Mention Everyone**, so the ping will not work. Make the role mentionable or give me that permission.`;
+        }
+      }
       try {
         const rendered = await exploitOverviewCard(list);
         await postTo(channel.id, rendered.card, rendered.buf, 'update.png');
@@ -710,12 +833,13 @@ module.exports = function createWatchers(ctx) {
         return fail(i, `Could not post in ${channel} (${e.message}). Nothing was saved.`);
       }
       cfg.exploits = channel.id;
+      if (roleId) cfg.exploitsRole = roleId;
       config.save();
-      if (!state.data.exploits) { state.data.exploits = snapshotExploits(list); state.save(); }
+      if (!state.data.exploits) seedExploits(list);
       return send(i, card({
         tag: 'Setup', title: 'Exploit updates are live',
-        body: `✅ Overview sent to ${channel}. Tracking ${list.length} executors.`,
-        footer: 'Every executor update will arrive with its changelog',
+        body: `✅ Overview sent to ${channel}. Tracking ${list.length} executors.${roleId ? `\n🔔 Updates will ping <@&${roleId}>.` : ''}${pingWarning}`,
+        footer: 'Every executor update arrives with its changelog',
       }));
     },
 
@@ -726,8 +850,9 @@ module.exports = function createWatchers(ctx) {
       try {
         let list = exploitCache;
         if (!list.length) list = await fetchExploits();
-        const match = list.find(e => e.key === wanted.toLowerCase())
-          ?? list.find(e => e.title.toLowerCase().replace(/[^a-z0-9]/g, '') === wanted.toLowerCase().replace(/[^a-z0-9]/g, ''));
+        const flatName = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const match = list.find(e => e.title.toLowerCase() === wanted.toLowerCase())
+          ?? list.find(e => flatName(e.title) === flatName(wanted));
         const title = match?.title ?? wanted;
         const j = await fetchChangelogs(title);
         if (!j) return fail(i, `No changelog data found for **${title}**. Check the name and try again.`);
@@ -762,6 +887,7 @@ module.exports = function createWatchers(ctx) {
     if (!list.length) { try { list = await fetchExploits(); } catch { list = []; } }
     const out = list
       .filter(e => !q || e.title.toLowerCase().includes(q))
+      .filter((e, n, arr) => arr.findIndex(x => x.title === e.title) === n)
       .slice(0, 25)
       .map(e => ({ name: e.title.slice(0, 100), value: e.title.slice(0, 100) }));
     // Let people type any name, even one that is not in the cache.
@@ -770,6 +896,6 @@ module.exports = function createWatchers(ctx) {
   }
 
   // exposed for tests
-  const internals = { normSet, normExploit, pickEntries, diffVersions, diffExploits, scanMeta, parseDate, downloadUrl, robloxCard, overviewCard, exploitCard, statusCard, exploitOverviewCard, state, config, checkVersions, checkExploits, fetchVersions };
+  const internals = { normSet, normExploit, pickEntries, diffVersions, processExploits, processQueue, freshEntry, seedExploits, scanMeta, parseDate, downloadUrl, robloxCard, overviewCard, exploitCard, statusCard, exploitOverviewCard, state, config, checkVersions, checkExploits, fetchVersions };
   return { commands, autocomplete, start, internals };
 };

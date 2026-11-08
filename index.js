@@ -26,7 +26,7 @@ const UA = { 'User-Agent': 'WEAO-3PService' };
 // redeploy/re-upload of the repo wipes or overwrites these files, which is the
 // Delta spam bug: a stale state.json sitting in your local folder gets re-pushed
 // and overwrites the live container's real state.
-const DATA_DIR = process.env.DATA_DIR || __dirname;
+const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname;
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch { /* already exists */ }
 
 function store(file, fallback) {
@@ -885,7 +885,7 @@ const commands = {
 // Roblox / exploit watchers (their own file: watchers.js + banner.js)
 const watchers = require('./watchers')({
   client, card, send, fail, store, code, ts, clip, bar,
-  V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder,
+  V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder, TextDisplayBuilder,
 });
 Object.assign(commands, watchers.commands);
 

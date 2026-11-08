@@ -78,6 +78,7 @@ const commands = [
     .setDescription('Auto-post executor updates with changelogs')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption(o => o.setName('channel').setDescription('Channel for exploit updates').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addRoleOption(o => o.setName('role').setDescription('Role to ping on exploit updates').setRequired(false))
     .addBooleanOption(o => o.setName('off').setDescription('Turn exploit updates off').setRequired(false)),
 
   new SlashCommandBuilder()
