@@ -361,7 +361,7 @@ const HELP = {
     ['/changelog', 'Read the changelog of any executor'],
   ]],
   community: ['🎉 Community', [
-    ['/poll', 'Live poll with vote buttons'], ['/giveaway', 'Giveaway with an Enter button'],
+    ['/poll', 'Timed poll with vote buttons and auto results'], ['/giveaway', 'Giveaway with an Enter button'],
     ['/cat', 'Random cat'], ['/dog', 'Random dog'], ['/rat', 'Random rat'],
   ]],
   moderation: ['🛡️ Moderation', [
@@ -423,19 +423,30 @@ function buildWarnings(guildId, user, ownerId, page = 0) {
 
 // ---------- polls ----------
 
-function renderPoll(p) {
+const pollTimers = new Map();
+const pollUrl = (p) => (p.guildId && p.channelId && p.messageId ? `https://discord.com/channels/${p.guildId}/${p.channelId}/${p.messageId}` : null);
+
+function pollTally(p) {
   const votes = Object.values(p.votes);
   const total = votes.length;
   const counts = p.options.map((_, n) => votes.filter(v => v === n).length);
   const top = Math.max(...counts);
+  const winners = total ? counts.map((c, n) => (c === top ? n : -1)).filter(n => n >= 0) : [];
+  return { total, counts, top, winners };
+}
+
+function renderPoll(p) {
+  const { total, counts, winners } = pollTally(p);
   const lines = p.options.map((o, n) => {
-    const lead = p.ended && total && counts[n] === top ? '🏆 ' : '';
+    const lead = p.ended && winners.includes(n) ? '🏆 ' : '';
     return `${lead}**${n + 1}. ${o}**\n${bar(counts[n], total)} ${code(counts[n])} · ${total ? Math.round((counts[n] / total) * 100) : 0}%`;
   });
   return card({
     tag: 'Poll',
     title: p.question,
-    body: p.ended ? '🔒 This poll is closed.' : 'Tap an option to vote. Tap it again to remove your vote.',
+    body: p.ended
+      ? '🔒 This poll is closed.'
+      : `Tap an option to vote. Tap it again to remove your vote.${p.endsAt ? `\nEnds ${ts(p.endsAt)} (${ts(p.endsAt, 'f')})` : ''}`,
     blocks: [lines.join('\n\n')],
     rows: [
       p.options.map((o, n) => ({ label: `${n + 1}. ${clip(o, 24)}`, id: `poll:v:${p.id}:${n}`, disabled: p.ended })),
@@ -443,6 +454,54 @@ function renderPoll(p) {
     ],
     footer: `${total} vote${total === 1 ? '' : 's'} · started by ${p.authorName}`,
   });
+}
+
+function renderPollResults(p) {
+  const { total, counts, winners } = pollTally(p);
+  const order = p.options.map((o, n) => ({ o, n, c: counts[n] })).sort((a, b) => b.c - a.c);
+  const lines = order.map(({ o, n, c }) => `${winners.includes(n) ? '🏆 ' : ''}**${o}**\n${bar(c, total)} ${code(c)} · ${total ? Math.round((c / total) * 100) : 0}%`);
+  let headline;
+  if (!total) headline = 'Nobody voted.';
+  else if (winners.length === 1) headline = `**${p.options[winners[0]]}** wins with ${code(counts[winners[0]])} vote${counts[winners[0]] === 1 ? '' : 's'} (${Math.round((counts[winners[0]] / total) * 100)}%).`;
+  else headline = `It's a tie between ${winners.map(n => `**${p.options[n]}**`).join(' and ')} with ${code(counts[winners[0]])} vote${counts[winners[0]] === 1 ? '' : 's'} each.`;
+  const url = pollUrl(p);
+  return card({
+    tag: 'Poll',
+    title: `📊 Results: ${p.question}`,
+    body: headline,
+    blocks: [lines.join('\n\n')],
+    fields: [['Total votes', code(total)], ['Started by', p.authorId ? `<@${p.authorId}>` : p.authorName]],
+    rows: url ? [[{ label: 'Jump to poll', url }]] : undefined,
+    footer: p.endedBy ? `Ended early by ${p.endedBy}` : 'The poll ran its full duration',
+  });
+}
+
+async function endPoll(id, { by = null, channel = null } = {}) {
+  const p = polls.data[id];
+  if (!p || p.ended) return;
+  p.ended = true;
+  if (by) p.endedBy = by;
+  clearTimeout(pollTimers.get(id));
+  pollTimers.delete(id);
+  polls.save();
+  try {
+    const ch = channel ?? (p.channelId ? await client.channels.fetch(p.channelId) : null);
+    if (!ch) return;
+    if (p.messageId) {
+      const msg = await ch.messages.fetch(p.messageId).catch(() => null);
+      if (msg) await msg.edit({ components: [renderPoll(p)], flags: V2, allowedMentions: NO_PINGS });
+    }
+    await ch.send({ components: [renderPollResults(p)], flags: V2, allowedMentions: NO_PINGS });
+  } catch (err) { console.error('Poll end error:', err); }
+}
+
+function schedulePoll(id) {
+  const p = polls.data[id];
+  if (!p || p.ended || !p.endsAt) return;
+  const left = p.endsAt - Date.now();
+  if (left <= 0) return void endPoll(id);
+  clearTimeout(pollTimers.get(id));
+  pollTimers.set(id, setTimeout(() => schedulePoll(id), Math.min(left, 2 ** 31 - 1)));
 }
 
 // ---------- giveaways ----------
@@ -529,6 +588,7 @@ client.once(Events.ClientReady, (c) => {
   rotatePresence();
   setInterval(rotatePresence, 30000);
   for (const id of Object.keys(giveaways.data)) schedule(id);
+  for (const id of Object.keys(polls.data)) schedulePoll(id);
   watchers.start();
 });
 
@@ -647,15 +707,33 @@ const commands = {
   // ===== Community =====
   async poll(i) {
     const question = i.options.getString('question');
+    const channel = i.options.getChannel('channel') ?? i.channel;
+    const ms = parseDuration(i.options.getString('duration'));
     const opts = [1, 2, 3, 4, 5].map(n => i.options.getString(`option${n}`)).filter(Boolean);
     if (opts.length === 1) return fail(i, 'Give at least two options, or none for a Yes / No poll.');
+    if (ms === null || ms < 10000) return fail(i, 'Duration must be at least 10 seconds. Try `30m`, `2h` or `1d`.');
+    if (ms > 30 * 864e5) return fail(i, 'Polls can run for 30 days at most.');
+    if (!channel?.isTextBased()) return fail(i, 'Pick a text channel.');
+
     const p = {
-      id: newId(), question, options: opts.length ? opts : ['Yes', 'No'], votes: {},
-      authorId: i.user.id, authorName: i.user.username, ended: false, createdAt: Date.now(),
+      id: newId(), guildId: i.guild.id, channelId: channel.id, messageId: null,
+      question, options: opts.length ? opts : ['Yes', 'No'], votes: {},
+      authorId: i.user.id, authorName: i.user.username, ended: false,
+      createdAt: Date.now(), endsAt: Date.now() + ms,
     };
+    let msg;
+    try {
+      msg = await channel.send({ components: [renderPoll(p)], flags: V2, allowedMentions: NO_PINGS });
+    } catch { return fail(i, 'I cannot send messages in that channel.'); }
+    p.messageId = msg.id;
     polls.data[p.id] = p;
     polls.save();
-    return send(i, renderPoll(p));
+    schedulePoll(p.id);
+    return send(i, card({
+      tag: 'Poll', title: 'Poll started',
+      body: `Running in ${channel}. Ends ${ts(p.endsAt)}. Results get posted automatically.`,
+      buttons: [{ label: 'Jump to poll', url: msg.url }],
+    }), { ephemeral: true });
   },
 
   async giveaway(i) {
@@ -903,11 +981,15 @@ async function onButton(i) {
       if (a[0] === 'end') {
         const allowed = i.user.id === p.authorId || i.memberPermissions?.has(PermissionFlagsBits.ManageMessages);
         if (!allowed) return fail(i, 'Only the poll creator or a moderator can end this poll.');
-        p.ended = true;
-        polls.save();
-        return i.update({ components: [renderPoll(p)], flags: V2, allowedMentions: NO_PINGS });
+        await i.deferUpdate();
+        // Polls made before timed polls existed don't know where their message lives.
+        p.messageId ??= i.message.id;
+        p.channelId ??= i.channelId;
+        p.guildId ??= i.guildId;
+        return endPoll(p.id, { by: i.user.username, channel: i.channel });
       }
       if (p.ended) return fail(i, 'This poll is closed.');
+      if (p.endsAt && p.endsAt <= Date.now()) { endPoll(p.id); return fail(i, 'This poll just ended.'); }
       const idx = Number(a[2]);
       if (p.votes[i.user.id] === idx) delete p.votes[i.user.id];
       else p.votes[i.user.id] = idx;
