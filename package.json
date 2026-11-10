@@ -2,6 +2,9 @@
   "name": "mybot",
   "version": "1.0.0",
   "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
     "@napi-rs/canvas": "^1.1.0",

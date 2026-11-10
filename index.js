@@ -589,6 +589,8 @@ client.once(Events.ClientReady, (c) => {
   setInterval(rotatePresence, 30000);
   for (const id of Object.keys(giveaways.data)) schedule(id);
   for (const id of Object.keys(polls.data)) schedulePoll(id);
+  // Registers the slash commands with Discord on every boot, so pushing to GitHub is enough.
+  try { require('./deploy'); } catch (e) { console.error('Command registration failed:', e.message); }
   watchers.start();
 });
 
