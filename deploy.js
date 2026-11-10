@@ -172,6 +172,13 @@ const commands = [
     .addUserOption(o => o.setName('user').setDescription('User to ghost').setRequired(true)),
 
   new SlashCommandBuilder()
+    .setName('honeypot')
+    .setDescription('Trap channel: anyone who sends a message in it gets kicked')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('The honeypot channel').addChannelTypes(...TEXT_CHANNELS).setRequired(true))
+    .addBooleanOption(o => o.setName('working').setDescription('true = honeypot active, false = stop it').setRequired(true)),
+
+  new SlashCommandBuilder()
     .setName('lock')
     .setDescription('Lock current channel')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),

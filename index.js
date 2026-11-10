@@ -8,8 +8,9 @@ const {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
 } = require('discord.js');
 
-// Only the Guilds intent is needed: everything runs on slash commands and buttons.
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+// Guilds for slash commands and buttons. GuildMessages is only used by the honeypot to see
+// that someone posted in the trap channel (it is not a privileged intent and the bot never reads message text).
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
 
 const startTime = Date.now();
 const V2 = MessageFlags.IsComponentsV2;
@@ -47,6 +48,8 @@ function store(file, fallback) {
 const warnings = store('warnings.json', {});
 const giveaways = store('giveaways.json', {});
 const polls = store('polls.json', {});
+// { [guildId]: { kicks: number, channels: { [channelId]: warningMessageId | null } } }
+const honeypot = store('honeypot.json', {});
 
 // Drop finished giveaways after a week and old polls after a month.
 (function prune() {
@@ -66,7 +69,7 @@ const TAG_ICON = {
   'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
   Help: '📖', Error: '⚠️', Confirmation: '❓',
   'Roblox update': '🔄', Rollback: '⏪', 'Future build': '🧪', 'Exploit update': '⚡',
-  Changelog: '📝', Setup: '🛠️',
+  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯',
 };
 
 const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
@@ -368,7 +371,7 @@ const HELP = {
     ['/warn', 'Warn a member (they get a DM)'], ['/warnings', 'Paged warning history'], ['/clearwarnings', 'Wipe a member\'s warnings'],
     ['/timeout', 'Timeout with durations like 10m or 2h'], ['/kick', 'Kick a member'], ['/ban', 'Ban with optional message cleanup'],
     ['/unban', 'Unban by user ID'], ['/ghost', 'Strip every role from a member'], ['/purge', 'Bulk delete, optionally from one user'],
-    ['/lock', 'Lock this channel'], ['/unlock', 'Unlock this channel'], ['/slowmode', 'Set slowmode'], ['/announce', 'Post an announcement'],
+    ['/honeypot', 'Trap channel that kicks accounts spamming exit scams'], ['/lock', 'Lock this channel'], ['/unlock', 'Unlock this channel'], ['/slowmode', 'Set slowmode'], ['/announce', 'Post an announcement'],
   ]],
 };
 
@@ -957,6 +960,50 @@ const commands = {
     } catch { return fail(i, 'Could not send the announcement there.'); }
   },
 
+  async honeypot(i) {
+    const channel = i.options.getChannel('channel');
+    const working = i.options.getBoolean('working');
+    const g = (honeypot.data[i.guild.id] ??= { kicks: 0, channels: {} });
+    await i.deferReply({ flags: EPHEMERAL });
+
+    if (!working) {
+      if (!(channel.id in g.channels)) return fail(i, `${channel} isn't a honeypot channel.`);
+      const warnId = g.channels[channel.id];
+      delete g.channels[channel.id];
+      honeypot.save();
+      if (warnId) await channel.messages.delete(warnId).catch(() => {});
+      return send(i, card({
+        tag: 'Honeypot', title: '🍯 Honeypot disabled',
+        fields: [['Channel', `${channel}`], ['Total kicked', code(g.kicks)], ['By', `${i.user}`]],
+      }));
+    }
+
+    const me = await i.guild.members.fetchMe();
+    const perms = channel.permissionsFor(me);
+    const missing = [];
+    if (!perms?.has(PermissionFlagsBits.ViewChannel)) missing.push('View Channel');
+    if (!perms?.has(PermissionFlagsBits.SendMessages)) missing.push('Send Messages');
+    if (!perms?.has(PermissionFlagsBits.ManageMessages)) missing.push('Manage Messages');
+    if (!me.permissions.has(PermissionFlagsBits.KickMembers)) missing.push('Kick Members');
+    if (missing.length) return fail(i, `I'm missing permissions for the honeypot: **${missing.join(', ')}**.`);
+
+    // Replace the old warning if this channel was already a honeypot.
+    const oldId = g.channels[channel.id];
+    if (oldId) await channel.messages.delete(oldId).catch(() => {});
+    let msg;
+    try {
+      msg = await channel.send({ components: [buildHoneypotWarning(g.kicks)], flags: V2, allowedMentions: NO_PINGS });
+    } catch { return fail(i, 'I cannot send messages in that channel.'); }
+    g.channels[channel.id] = msg.id;
+    honeypot.save();
+    return send(i, card({
+      tag: 'Honeypot', title: '🍯 Honeypot enabled',
+      body: 'Anyone who sends a message in that channel gets a DM and is kicked (not banned).\nMembers with Administrator, Manage Server, Kick Members or Manage Messages are exempt.',
+      fields: [['Channel', `${channel}`], ['Total kicked', code(g.kicks)], ['By', `${i.user}`]],
+      buttons: [{ label: 'Jump to warning', url: msg.url }],
+    }));
+  },
+
   // ===== Animals =====
   async cat(i) { await i.deferReply(); try { return send(i, await buildAnimal('cat')); } catch (e) { return fail(i, e.message); } },
   async dog(i) { await i.deferReply(); try { return send(i, await buildAnimal('dog')); } catch (e) { return fail(i, e.message); } },
@@ -969,6 +1016,57 @@ const watchers = require('./watchers')({
   V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder, TextDisplayBuilder,
 });
 Object.assign(commands, watchers.commands);
+
+// ============================================================
+//  Honeypot
+// ============================================================
+
+function buildHoneypotWarning(kicks) {
+  return card({
+    tag: 'Honeypot',
+    body: [
+      '# ⚠️ WARNING',
+      'This channel is to catch people that are infected with the **MrBeast Exit Scams / Check my Bi0** and other Exit Scams.',
+      '**If you send a message, you will automatically get kicked.**',
+      "Don't joke around and send a useless message unless you want to get kicked for no reason.",
+      '**This is not a joke.**',
+    ].join('\n\n'),
+    footer: `Accounts kicked so far: ${kicks}`,
+  });
+}
+
+const honeypotBusy = new Set(); // users already being handled, so a burst of messages kicks once
+
+client.on(Events.MessageCreate, async (m) => {
+  try {
+    if (!m.inGuild() || m.author.bot || m.webhookId || m.system) return;
+    const g = honeypot.data[m.guildId];
+    if (!g || !(m.channelId in g.channels)) return;
+
+    const member = m.member ?? await m.guild.members.fetch(m.author.id).catch(() => null);
+    if (!member) return;
+    const staff = member.id === m.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)
+      || [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.KickMembers, PermissionFlagsBits.ManageMessages].some(p => member.permissions.has(p));
+    if (staff) return;
+
+    if (honeypotBusy.has(member.id)) { m.delete().catch(() => {}); return; }
+    honeypotBusy.add(member.id);
+    try {
+      await m.delete().catch(() => {});
+      if (!member.kickable) { console.error(`Honeypot: cannot kick ${member.user.tag} in ${m.guild.name} (role hierarchy).`); return; }
+      await notify(member.user, m.guild, 'Dont get ratted again.', [['Why', 'You sent a message in the honeypot channel']]);
+      await member.kick(`Honeypot: sent a message in #${m.channel.name}`);
+      g.kicks = (g.kicks ?? 0) + 1;
+      honeypot.save();
+      const warnId = g.channels[m.channelId];
+      if (warnId) {
+        await m.channel.messages.edit(warnId, { components: [buildHoneypotWarning(g.kicks)], flags: V2, allowedMentions: NO_PINGS }).catch(() => {});
+      }
+    } finally {
+      setTimeout(() => honeypotBusy.delete(member.id), 15000);
+    }
+  } catch (e) { console.error('Honeypot error:', e.message); }
+});
 
 // ============================================================
 //  Button router
