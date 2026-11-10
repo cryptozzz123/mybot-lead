@@ -711,6 +711,7 @@ const commands = {
     const ms = parseDuration(i.options.getString('duration'));
     const opts = [1, 2, 3, 4, 5].map(n => i.options.getString(`option${n}`)).filter(Boolean);
     if (opts.length === 1) return fail(i, 'Give at least two options, or none for a Yes / No poll.');
+    if (i.options.getString('duration') == null) return fail(i, "Discord doesn't have the new `duration` option yet. Run `node deploy.js`, then refresh Discord with Ctrl+R.");
     if (ms === null || ms < 10000) return fail(i, 'Duration must be at least 10 seconds. Try `30m`, `2h` or `1d`.');
     if (ms > 30 * 864e5) return fail(i, 'Polls can run for 30 days at most.');
     if (!channel?.isTextBased()) return fail(i, 'Pick a text channel.');
