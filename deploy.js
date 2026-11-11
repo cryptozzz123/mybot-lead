@@ -179,6 +179,14 @@ const commands = [
     .addBooleanOption(o => o.setName('working').setDescription('true = honeypot active, false = stop it').setRequired(true)),
 
   new SlashCommandBuilder()
+    .setName('verification')
+    .setDescription('Captcha verification: members verify in DMs and get a role')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('Channel where the Verify button gets posted').addChannelTypes(...TEXT_CHANNELS).setRequired(true))
+    .addRoleOption(o => o.setName('role').setDescription('Role given after passing the captcha').setRequired(true))
+    .addBooleanOption(o => o.setName('pause').setDescription('true = verification works, false = disable it').setRequired(true)),
+
+  new SlashCommandBuilder()
     .setName('lock')
     .setDescription('Lock current channel')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),

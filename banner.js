@@ -187,4 +187,51 @@ async function exploit({ kind = 'exploit', name, version, sub, chips = [] }) {
   } catch (e) { console.error('Banner error:', e.message); return null; }
 }
 
-module.exports = { roblox, exploit, available: () => !!lib };
+// Captcha image for /verification. Characters skip look-alikes (0/O, 1/I/L).
+const CAPTCHA_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function captchaText(len = 5) {
+  let s = '';
+  for (let n = 0; n < len; n++) s += CAPTCHA_CHARS[Math.floor(Math.random() * CAPTCHA_CHARS.length)];
+  return s;
+}
+
+async function captcha(text) {
+  if (!lib) return null;
+  try {
+    ensureFonts();
+    const w = 420, h = 150;
+    const canvas = lib.createCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    const r = (a, b) => a + Math.random() * (b - a);
+    ctx.fillStyle = '#10151f';
+    ctx.fillRect(0, 0, w, h);
+    for (let n = 0; n < 700; n++) {
+      ctx.fillStyle = `rgba(255,255,255,${r(0.03, 0.12)})`;
+      ctx.fillRect(r(0, w), r(0, h), 2, 2);
+    }
+    const colors = ['#3ddc84', '#4da3ff', '#ffd24d', '#ff6b81', '#b388ff', '#ffb347'];
+    const step = (w - 80) / text.length;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    [...text].forEach((ch, n) => {
+      ctx.save();
+      ctx.translate(40 + step * n + step / 2, h / 2 + r(-14, 14));
+      ctx.rotate(r(-0.45, 0.45));
+      ctx.font = `800 ${Math.round(r(58, 74))}px BotBold`;
+      ctx.fillStyle = colors[Math.floor(Math.random() * colors.length)];
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+    });
+    for (let n = 0; n < 6; n++) {
+      ctx.strokeStyle = `rgba(255,255,255,${r(0.25, 0.5)})`;
+      ctx.lineWidth = r(1.5, 3);
+      ctx.beginPath();
+      ctx.moveTo(r(0, w), r(0, h));
+      ctx.bezierCurveTo(r(0, w), r(0, h), r(0, w), r(0, h), r(0, w), r(0, h));
+      ctx.stroke();
+    }
+    return await canvas.encode('png');
+  } catch (e) { console.error('Captcha error:', e.message); return null; }
+}
+
+module.exports = { roblox, exploit, captcha, captchaText, available: () => !!lib };

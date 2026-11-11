@@ -6,7 +6,9 @@ const {
   ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SeparatorSpacingSize,
   MediaGalleryBuilder, MediaGalleryItemBuilder, SectionBuilder, ThumbnailBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
+  ModalBuilder, TextInputBuilder, TextInputStyle,
 } = require('discord.js');
+const banner = require('./banner');
 
 // Guilds for slash commands and buttons. GuildMessages is only used by the honeypot to see
 // that someone posted in the trap channel (it is not a privileged intent and the bot never reads message text).
@@ -50,6 +52,8 @@ const giveaways = store('giveaways.json', {});
 const polls = store('polls.json', {});
 // { [guildId]: { kicks: number, channels: { [channelId]: warningMessageId | null } } }
 const honeypot = store('honeypot.json', {});
+// { [guildId]: { enabled, channelId, roleId, messageId, cooldowns: { [userId]: untilMs } } }
+const verification = store('verification.json', {});
 
 // Drop finished giveaways after a week and old polls after a month.
 (function prune() {
@@ -69,7 +73,7 @@ const TAG_ICON = {
   'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
   Help: '📖', Error: '⚠️', Confirmation: '❓',
   'Roblox update': '🔄', Rollback: '⏪', 'Future build': '🧪', 'Exploit update': '⚡',
-  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯',
+  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯', Verification: '✅',
 };
 
 const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
@@ -371,7 +375,7 @@ const HELP = {
     ['/warn', 'Warn a member (they get a DM)'], ['/warnings', 'Paged warning history'], ['/clearwarnings', 'Wipe a member\'s warnings'],
     ['/timeout', 'Timeout with durations like 10m or 2h'], ['/kick', 'Kick a member'], ['/ban', 'Ban with optional message cleanup'],
     ['/unban', 'Unban by user ID'], ['/ghost', 'Strip every role from a member'], ['/purge', 'Bulk delete, optionally from one user'],
-    ['/honeypot', 'Trap channel that kicks accounts spamming exit scams'], ['/lock', 'Lock this channel'], ['/unlock', 'Unlock this channel'], ['/slowmode', 'Set slowmode'], ['/announce', 'Post an announcement'],
+    ['/honeypot', 'Trap channel that kicks accounts spamming exit scams'], ['/verification', 'Captcha verification that gives a role'], ['/lock', 'Lock this channel'], ['/unlock', 'Unlock this channel'], ['/slowmode', 'Set slowmode'], ['/announce', 'Post an announcement'],
   ]],
 };
 
@@ -1004,6 +1008,50 @@ const commands = {
     }));
   },
 
+  async verification(i) {
+    const channel = i.options.getChannel('channel');
+    const role = i.options.getRole('role');
+    const on = i.options.getBoolean('pause'); // true = verification works
+    const v = (verification.data[i.guild.id] ??= { cooldowns: {} });
+    await i.deferReply({ flags: EPHEMERAL });
+
+    if (!on) {
+      if (!v.enabled) return fail(i, 'Verification is not turned on here.');
+      v.enabled = false;
+      if (v.messageId && v.channelId) {
+        const ch = await i.guild.channels.fetch(v.channelId).catch(() => null);
+        await ch?.messages.delete(v.messageId).catch(() => {});
+      }
+      v.messageId = null;
+      verification.save();
+      return send(i, card({ tag: 'Verification', title: 'Verification disabled', body: 'The Verify message was removed and the button no longer works.', fields: [['By', `${i.user}`]] }));
+    }
+
+    if (!banner.available()) return fail(i, 'Captcha images need `@napi-rs/canvas`, which is not installed on this host.');
+    if (role.managed || role.id === i.guild.id) return fail(i, `${role} can't be handed out (managed or @everyone role).`);
+    const me = await i.guild.members.fetchMe();
+    if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) return fail(i, 'I need the **Manage Roles** permission.');
+    if (role.position >= me.roles.highest.position) return fail(i, `${role} is above my highest role. Move my role above it in Server Settings > Roles.`);
+    const perms = channel.permissionsFor(me);
+    const missing = [['View Channel', PermissionFlagsBits.ViewChannel], ['Send Messages', PermissionFlagsBits.SendMessages]].filter(([, f]) => !perms?.has(f)).map(([n]) => n);
+    if (missing.length) return fail(i, `I'm missing **${missing.join(', ')}** in ${channel}.`);
+
+    if (v.messageId && v.channelId) {
+      const old = await i.guild.channels.fetch(v.channelId).catch(() => null);
+      await old?.messages.delete(v.messageId).catch(() => {});
+    }
+    let msg;
+    try { msg = await channel.send({ components: [buildVerifyPanel()], flags: V2, allowedMentions: NO_PINGS }); }
+    catch { return fail(i, 'I cannot send messages in that channel.'); }
+    Object.assign(v, { enabled: true, channelId: channel.id, roleId: role.id, messageId: msg.id });
+    verification.save();
+    return send(i, card({
+      tag: 'Verification', title: 'Verification enabled',
+      fields: [['Channel', `${channel}`], ['Role', `${role}`], ['By', `${i.user}`]],
+      buttons: [{ label: 'Jump to panel', url: msg.url }],
+    }));
+  },
+
   // ===== Animals =====
   async cat(i) { await i.deferReply(); try { return send(i, await buildAnimal('cat')); } catch (e) { return fail(i, e.message); } },
   async dog(i) { await i.deferReply(); try { return send(i, await buildAnimal('dog')); } catch (e) { return fail(i, e.message); } },
@@ -1082,6 +1130,123 @@ client.on(Events.MessageCreate, async (m) => {
 });
 
 // ============================================================
+//  Verification (captcha in DMs)
+// ============================================================
+
+const VF_TRIES = 3;
+const VF_COOLDOWN_MS = 2 * 60 * 1000;
+const VF_SESSION_MS = 10 * 60 * 1000;
+const vfSessions = new Map(); // sessionId -> { guildId, userId, code, tries, expires }
+const vfByUser = new Map();   // `${guildId}:${userId}` -> sessionId
+
+function buildVerifyPanel() {
+  return card({
+    tag: 'Verification',
+    title: 'Verification Required',
+    body: [
+      'Hello! This Server uses verification. Please Verify using the captchas! you have 3 tries.',
+      'If you fail them 3 tries, you will have to wait 2 mins and try again.',
+      'if you succeeded, you can continue on this server! Thanks!',
+    ].join('\n'),
+    rows: [[{ label: 'Verify', emoji: '✅', id: 'vf:go', style: ButtonStyle.Success }]],
+  });
+}
+
+function dropSession(sid) {
+  const s = vfSessions.get(sid);
+  if (!s) return;
+  vfSessions.delete(sid);
+  const k = `${s.guildId}:${s.userId}`;
+  if (vfByUser.get(k) === sid) vfByUser.delete(k);
+}
+
+setInterval(() => { const now = Date.now(); for (const [sid, s] of vfSessions) if (s.expires <= now) dropSession(sid); }, 60000).unref();
+
+async function vfStart(i) {
+  const v = verification.data[i.guildId];
+  if (!v?.enabled) return fail(i, 'Verification is turned off right now.');
+  const role = await i.guild.roles.fetch(v.roleId).catch(() => null);
+  if (!role) return fail(i, 'The verification role no longer exists. Ask an admin to run /verification again.');
+  const member = i.member ?? await i.guild.members.fetch(i.user.id).catch(() => null);
+  if (member?.roles.cache.has(role.id)) return fail(i, 'You are already verified.');
+
+  const until = v.cooldowns?.[i.user.id] ?? 0;
+  if (until > Date.now()) return fail(i, `Too many failed tries. You can try again ${ts(until)}.`);
+  if (until) { delete v.cooldowns[i.user.id]; verification.save(); }
+
+  await i.deferReply({ flags: EPHEMERAL });
+  const code = banner.captchaText(5);
+  const img = await banner.captcha(code);
+  if (!img) return fail(i, 'Could not generate a captcha right now.');
+
+  dropSession(vfByUser.get(`${i.guildId}:${i.user.id}`));
+  const sid = newId();
+  try {
+    await i.user.send({
+      components: [card({
+        tag: 'Verification',
+        title: `Verify for ${i.guild.name}`,
+        image: 'attachment://captcha.png',
+        body: `Type the characters in the image (not case sensitive).\nYou have **${VF_TRIES} tries**.`,
+        rows: [[{ label: 'Enter code', emoji: '⌨️', id: `vf:ans:${sid}`, style: ButtonStyle.Primary }]],
+        footer: 'This captcha expires in 10 minutes',
+      })],
+      files: [new AttachmentBuilder(img, { name: 'captcha.png' })],
+      flags: V2,
+    });
+  } catch {
+    return fail(i, 'I could not DM you. Enable DMs from server members (Privacy Settings) and press Verify again.');
+  }
+  vfSessions.set(sid, { guildId: i.guildId, userId: i.user.id, code, tries: VF_TRIES, expires: Date.now() + VF_SESSION_MS });
+  vfByUser.set(`${i.guildId}:${i.user.id}`, sid);
+  return send(i, card({ tag: 'Verification', title: 'Check your DMs', body: 'I sent you a captcha in a direct message.' }), { ephemeral: true });
+}
+
+async function vfAsk(i, sid) {
+  const s = vfSessions.get(sid);
+  if (!s || s.userId !== i.user.id || s.expires <= Date.now()) { dropSession(sid); return fail(i, 'This captcha expired. Press Verify in the server again.'); }
+  const modal = new ModalBuilder().setCustomId(`vf:m:${sid}`).setTitle('Captcha').addComponents(
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId('code').setLabel('Characters in the image').setStyle(TextInputStyle.Short).setMinLength(1).setMaxLength(10).setRequired(true),
+    ),
+  );
+  return i.showModal(modal);
+}
+
+async function vfSubmit(i, sid) {
+  const s = vfSessions.get(sid);
+  if (!s || s.userId !== i.user.id || s.expires <= Date.now()) { dropSession(sid); return fail(i, 'This captcha expired. Press Verify in the server again.'); }
+  const v = verification.data[s.guildId];
+  const guild = client.guilds.cache.get(s.guildId);
+  const answer = i.fields.getTextInputValue('code').trim().toUpperCase();
+
+  if (answer === s.code) {
+    dropSession(sid);
+    try {
+      if (!v?.enabled || !guild) throw new Error('disabled');
+      const member = await guild.members.fetch(s.userId);
+      await member.roles.add(v.roleId, 'Passed captcha verification');
+    } catch (e) {
+      return i.update({ components: [card({ tag: 'Verification', title: 'Could not give the role', body: 'You passed, but I could not assign the role. Tell a server admin.' })], flags: V2, attachments: [] });
+    }
+    return i.update({ components: [card({ tag: 'Verification', title: '✅ Verified', body: `Thanks! You're a proven person!\nYou can continue in **${guild.name}**.` })], flags: V2, attachments: [] });
+  }
+
+  s.tries--;
+  if (s.tries > 0) {
+    return send(i, card({ tag: 'Verification', title: 'Wrong code', body: `That's not it. **${s.tries}** ${s.tries === 1 ? 'try' : 'tries'} left. Press **Enter code** to try again.` }), { ephemeral: true });
+  }
+  dropSession(sid);
+  if (v) {
+    const until = Date.now() + VF_COOLDOWN_MS;
+    (v.cooldowns ??= {})[s.userId] = until;
+    verification.save();
+    return i.update({ components: [card({ tag: 'Verification', title: 'Verification failed', body: `You used all ${VF_TRIES} tries. Wait 2 minutes, then press Verify in the server again.\nYou can retry ${ts(until)}.` })], flags: V2, attachments: [] });
+  }
+  return i.update({ components: [card({ tag: 'Verification', title: 'Verification failed', body: 'Verification is no longer active.' })], flags: V2, attachments: [] });
+}
+
+// ============================================================
 //  Button router
 // ============================================================
 
@@ -1133,6 +1298,12 @@ async function onButton(i) {
       return i.update({ components: [buildWarnings(i.guildId, user, a[2], Number(a[1]))], flags: V2, allowedMentions: NO_PINGS });
     }
 
+    case 'vf': {
+      if (a[0] === 'go') return i.inGuild() ? vfStart(i) : fail(i, 'Press Verify inside the server.');
+      if (a[0] === 'ans') return vfAsk(i, a[1]);
+      return;
+    }
+
     case 'help': {
       const cat = HELP[a[0]] ? a[0] : 'overview';
       return i.update({ components: [buildHelp(cat)], flags: V2 });
@@ -1176,6 +1347,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) return await onCommand(interaction);
     if (interaction.isButton()) return await onButton(interaction);
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('vf:m:')) return await vfSubmit(interaction, interaction.customId.slice(5));
     if (interaction.isAutocomplete()) return await watchers.autocomplete(interaction);
   } catch (err) {
     console.error(`Interaction failed (${interaction.commandName ?? interaction.customId}):`, err);
