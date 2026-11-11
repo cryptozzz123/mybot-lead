@@ -5,16 +5,12 @@ const {
   Client, GatewayIntentBits, Events, MessageFlags, ActivityType, ComponentType, PermissionFlagsBits,
   ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SeparatorSpacingSize,
   MediaGalleryBuilder, MediaGalleryItemBuilder, SectionBuilder, ThumbnailBuilder,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder, Partials,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
 } = require('discord.js');
 
-// Guilds for slash commands and buttons. GuildMessages + GuildMessageReactions are only used by the
-// honeypot (neither is a privileged intent, and the bot never reads message text).
-// Partials let reactions on messages that aren't in cache still fire.
-const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions],
-  partials: [Partials.Message, Partials.Channel, Partials.Reaction],
-});
+// Guilds for slash commands and buttons. GuildMessages is only used by the honeypot to see
+// that someone posted in the trap channel (it is not a privileged intent and the bot never reads message text).
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
 
 const startTime = Date.now();
 const V2 = MessageFlags.IsComponentsV2;
@@ -988,8 +984,6 @@ const commands = {
     if (!perms?.has(PermissionFlagsBits.ViewChannel)) missing.push('View Channel');
     if (!perms?.has(PermissionFlagsBits.SendMessages)) missing.push('Send Messages');
     if (!perms?.has(PermissionFlagsBits.ManageMessages)) missing.push('Manage Messages');
-    if (!perms?.has(PermissionFlagsBits.AddReactions)) missing.push('Add Reactions');
-    if (!perms?.has(PermissionFlagsBits.ReadMessageHistory)) missing.push('Read Message History');
     if (!me.permissions.has(PermissionFlagsBits.KickMembers)) missing.push('Kick Members');
     if (missing.length) return fail(i, `I'm missing permissions for the honeypot: **${missing.join(', ')}**.`);
 
@@ -1002,10 +996,9 @@ const commands = {
     } catch { return fail(i, 'I cannot send messages in that channel.'); }
     g.channels[channel.id] = msg.id;
     honeypot.save();
-    await msg.react('🎉').catch(() => {});
     return send(i, card({
       tag: 'Honeypot', title: '🍯 Honeypot enabled',
-      body: 'Anyone who sends a message in that channel, or reacts to the warning, gets a DM and is kicked (not banned) 1-3 seconds later.\nOwner, Administrator, Manage Server, Kick Members and Manage Messages members are exempt, so test with a normal alt account.',
+      body: 'Anyone who sends a message in that channel gets a DM and is kicked (not banned) 1-3 seconds later.\nOwner, Administrator, Manage Server, Kick Members and Manage Messages members are exempt, so test with a normal alt account.',
       fields: [['Channel', `${channel}`], ['Total kicked', code(g.kicks)], ['By', `${i.user}`]],
       buttons: [{ label: 'Jump to warning', url: msg.url }],
     }));
@@ -1034,7 +1027,7 @@ function buildHoneypotWarning(kicks) {
     body: [
       '# ⚠️ WARNING',
       'This channel is to catch people that are infected with the **MrBeast Exit Scams / Check my Bi0** and other Exit Scams.',
-      '**If you send a message or react to this message, you will automatically get kicked.**',
+      '**If you send a message, you will automatically get kicked.**',
       "Don't joke around and send a useless message unless you want to get kicked for no reason.",
       '**This is not a joke.**',
     ].join('\n\n'),
@@ -1061,7 +1054,7 @@ async function honeypotCatch(guild, member, channelId, via, delayMs = 0) {
   try {
     if (delayMs) await sleep(delayMs);
     if (!member.kickable) { console.error(`Honeypot: cannot kick ${member.user.tag} in ${guild.name} (my role must be above theirs).`); return; }
-    await notify(member.user, guild, 'Dont get ratted again.', [['Why', via === 'reaction' ? 'You reacted in the honeypot channel' : 'You sent a message in the honeypot channel']]);
+    await notify(member.user, guild, 'Dont get ratted again.', [['Why', 'You sent a message in the honeypot channel']]);
     await member.kick(`Honeypot: ${via} in channel ${channelId}`);
     g.kicks = (g.kicks ?? 0) + 1;
     honeypot.save();
@@ -1075,7 +1068,7 @@ async function honeypotCatch(guild, member, channelId, via, delayMs = 0) {
   finally { setTimeout(() => honeypotBusy.delete(member.id), 15000); }
 }
 
-// Trigger 1: any message in a honeypot channel.
+// Any message in a honeypot channel gets the sender kicked.
 client.on(Events.MessageCreate, async (m) => {
   try {
     if (!m.inGuild() || m.author.bot || m.webhookId || m.system) return;
@@ -1086,22 +1079,6 @@ client.on(Events.MessageCreate, async (m) => {
     m.delete().catch(() => {});
     await honeypotCatch(m.guild, member, m.channelId, 'message', 1000 + Math.floor(Math.random() * 2000));
   } catch (e) { console.error('Honeypot message error:', e.message); }
-});
-
-// Trigger 2: any reaction on the warning message (the bot adds the 🎉 bait itself).
-client.on(Events.MessageReactionAdd, async (reaction, user) => {
-  try {
-    if (user.bot) return;
-    if (reaction.partial) reaction = await reaction.fetch();
-    const msg = reaction.message;
-    const g = msg.guildId && honeypot.data[msg.guildId];
-    if (!g || g.channels[msg.channelId] !== msg.id) return;
-    const guild = client.guilds.cache.get(msg.guildId);
-    const member = guild && await guild.members.fetch(user.id).catch(() => null);
-    if (!member || isHoneypotStaff(member)) return;
-    await honeypotCatch(guild, member, msg.channelId, 'reaction', 1000 + Math.floor(Math.random() * 2000));
-    reaction.users.remove(user.id).catch(() => {});
-  } catch (e) { console.error('Honeypot reaction error:', e.message); }
 });
 
 // ============================================================
