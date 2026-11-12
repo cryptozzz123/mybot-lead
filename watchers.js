@@ -467,7 +467,8 @@ module.exports = function createWatchers(ctx) {
       const pc = prev.current?.[p];
       const hist = (state.data.history[p] ??= pc ? [pc.version] : []);
       if (nc && pc && nc.version !== pc.version) {
-        const rollback = hist.slice(0, -1).includes(nc.version) || prev.past?.[p]?.version === nc.version;
+        // Rollbacks only exist on desktop. Mobile stores never roll back, so a change there is always an update.
+        const rollback = DESKTOP.includes(p) && (hist.slice(0, -1).includes(nc.version) || prev.past?.[p]?.version === nc.version);
         events.push({
           kind: rollback ? 'rollback' : 'live', platform: p, now: nc, previous: pc,
           future: fresh.future?.[p] ?? prev.future?.[p], past: fresh.past?.[p] ?? prev.past?.[p],
@@ -481,12 +482,42 @@ module.exports = function createWatchers(ctx) {
     return events;
   }
 
+  // "2.747.1480" vs "2.746.1264" -> positive when a is newer.
+  function cmpVer(a, b) {
+    const x = String(a).split('.').map(Number);
+    const y = String(b).split('.').map(Number);
+    for (let n = 0; n < Math.max(x.length, y.length); n++) {
+      const d = (x[n] || 0) - (y[n] || 0);
+      if (d) return d;
+    }
+    return 0;
+  }
+
+  // WEAO sometimes flips between two versions from one poll to the next (different CDN nodes / regions).
+  // A change only counts once it shows up on several polls in a row, and mobile never goes backwards.
+  const CONFIRM_VER = { desktop: 2, mobile: 3 };
+  function confirmCurrent(prevCur, freshCur) {
+    const pend = (state.data.pendingVer ??= {});
+    const out = { ...(prevCur ?? {}) };
+    for (const p of PKEYS) {
+      const nc = freshCur[p];
+      if (!nc) continue;
+      const pc = prevCur?.[p];
+      if (!pc || nc.version === pc.version) { delete pend[p]; out[p] = nc; continue; }
+      const desktop = PLATFORMS[p].desktop;
+      if (!desktop && cmpVer(nc.version, pc.version) <= 0) { delete pend[p]; continue; }
+      pend[p] = pend[p]?.v === nc.version ? { v: nc.version, n: pend[p].n + 1 } : { v: nc.version, n: 1 };
+      if (pend[p].n >= (desktop ? CONFIRM_VER.desktop : CONFIRM_VER.mobile)) { out[p] = nc; delete pend[p]; }
+    }
+    return out;
+  }
+
   async function checkVersions() {
     if (!hasWatchers('roblox')) return;
     const fresh = await fetchVersions();
     const prev = state.data.versions;
     const merged = {
-      current: { ...(prev?.current ?? {}), ...fresh.current },
+      current: prev ? confirmCurrent(prev.current, fresh.current) : { ...fresh.current },
       future: { ...(prev?.future ?? {}), ...(fresh.future ?? {}) },
       past: { ...(prev?.past ?? {}), ...(fresh.past ?? {}) },
     };
