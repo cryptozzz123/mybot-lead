@@ -12,7 +12,9 @@ const banner = require('./banner');
 
 // Guilds for slash commands and buttons. GuildMessages is only used by the honeypot to see
 // that someone posted in the trap channel (it is not a privileged intent and the bot never reads message text).
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
+// GuildMembers is a PRIVILEGED intent: it is only used by /welcomer to see new members join.
+// Turn on "Server Members Intent" in the Developer Portal (Bot tab), otherwise login fails.
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMembers] });
 
 const startTime = Date.now();
 const V2 = MessageFlags.IsComponentsV2;
@@ -54,6 +56,8 @@ const polls = store('polls.json', {});
 const honeypot = store('honeypot.json', {});
 // { [guildId]: { enabled, channelId, roleId, messageId, cooldowns: { [userId]: untilMs } } }
 const verification = store('verification.json', {});
+// { [guildId]: { channelId } }
+const welcomeCfg = store('welcomer.json', {});
 
 // Drop finished giveaways after a week and old polls after a month.
 (function prune() {
@@ -73,7 +77,7 @@ const TAG_ICON = {
   'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
   Help: '📖', Error: '⚠️', Confirmation: '❓',
   'Roblox update': '🔄', Rollback: '⏪', 'Future build': '🧪', 'Exploit update': '⚡',
-  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯', Verification: '✅',
+  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯', Verification: '✅', Compare: '⚖️', Scripts: '📜', Welcome: '👋',
 };
 
 const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
@@ -366,9 +370,12 @@ const HELP = {
     ['/roblox-channel', 'Auto-post Roblox updates, future builds and rollbacks per platform'],
     ['/exp-update', 'Auto-post executor updates with changelogs'],
     ['/changelog', 'Read the changelog of any executor'],
+    ['/compare', 'Two executors side by side: status, sUNC, UNC, price, platform'],
+    ['/script-search', 'Search ScriptBlox, flip through results and copy scripts'],
   ]],
   community: ['🎉 Community', [
     ['/poll', 'Timed poll with vote buttons and auto results'], ['/giveaway', 'Giveaway with an Enter button'],
+    ['/welcomer', 'Welcome new members with a card and image'],
     ['/cat', 'Random cat'], ['/dog', 'Random dog'], ['/rat', 'Random rat'],
   ]],
   moderation: ['🛡️ Moderation', [
@@ -1052,6 +1059,75 @@ const commands = {
     }));
   },
 
+  // ===== Compare / ScriptBlox / Welcomer =====
+  async compare(i) {
+    const a = i.options.getString('exploit1').trim();
+    const b = i.options.getString('exploit2').trim();
+    if (a.toLowerCase() === b.toLowerCase()) return fail(i, 'Pick two different executors.');
+    await i.deferReply();
+    try {
+      const { c, buf } = await buildCompare(a, b);
+      return i.editReply({
+        components: [c], files: buf ? [new AttachmentBuilder(buf, { name: 'compare.png' })] : [],
+        flags: V2, allowedMentions: NO_PINGS,
+      });
+    } catch (e) { return fail(i, e.message); }
+  },
+
+  async 'script-search'(i) {
+    const q = i.options.getString('game').trim();
+    const opts = { strict: 'false' };
+    const sort = i.options.getString('sort');
+    if (sort) opts.sortBy = sort;
+    if (i.options.getBoolean('no_key')) opts.key = '0';
+    if (i.options.getBoolean('verified')) opts.verified = '1';
+    await i.deferReply();
+    let items;
+    try { items = await sbSearch(q, opts); } catch (e) { return fail(i, e.message); }
+    if (!items.length) return fail(i, `No scripts found for **${clip(q, 80)}**. Try a shorter or different name.`);
+    const sid = newId();
+    const s = { userId: i.user.id, query: q, items, i: 0, expires: Date.now() + SS_TTL };
+    ssSessions.set(sid, s);
+    return send(i, buildScriptCard(sid, s));
+  },
+
+  async welcomer(i) {
+    const channel = i.options.getChannel('channel');
+    const off = i.options.getBoolean('off');
+    const cfg = welcomeCfg.data[i.guild.id];
+
+    if (off) {
+      if (!cfg) return fail(i, 'The welcomer is not turned on here.');
+      delete welcomeCfg.data[i.guild.id];
+      welcomeCfg.save();
+      return send(i, card({ tag: 'Welcome', title: 'Welcomer turned off', body: 'New members will no longer get a welcome message.' }), { ephemeral: true });
+    }
+    if (!channel) {
+      return send(i, card({
+        tag: 'Welcome', title: 'Welcomer',
+        body: 'Pick a channel to greet every new member with a card and a welcome image.',
+        fields: [['Channel', cfg?.channelId ? `<#${cfg.channelId}>` : '`not set`']],
+        footer: 'Example: /welcomer channel:#welcome',
+      }), { ephemeral: true });
+    }
+
+    await i.deferReply({ flags: EPHEMERAL });
+    const me = await i.guild.members.fetchMe();
+    const perms = channel.permissionsFor(me);
+    const missing = [['View Channel', PermissionFlagsBits.ViewChannel], ['Send Messages', PermissionFlagsBits.SendMessages], ['Attach Files', PermissionFlagsBits.AttachFiles]]
+      .filter(([, f]) => !perms?.has(f)).map(([n]) => n);
+    if (missing.length) return fail(i, `I'm missing **${missing.join(', ')}** in ${channel}.`);
+    try { await sendWelcome(channel, i.guild, i.user, { ping: false }); }
+    catch { return fail(i, `I could not post in ${channel}. Nothing was saved.`); }
+    welcomeCfg.data[i.guild.id] = { channelId: channel.id };
+    welcomeCfg.save();
+    return send(i, card({
+      tag: 'Welcome', title: 'Welcomer is live',
+      body: `New members will be welcomed in ${channel}. I posted a preview with your profile so you can see how it looks.`,
+      fields: [['Channel', `${channel}`], ['By', `${i.user}`]],
+    }));
+  },
+
   // ===== Animals =====
   async cat(i) { await i.deferReply(); try { return send(i, await buildAnimal('cat')); } catch (e) { return fail(i, e.message); } },
   async dog(i) { await i.deferReply(); try { return send(i, await buildAnimal('dog')); } catch (e) { return fail(i, e.message); } },
@@ -1247,6 +1323,224 @@ async function vfSubmit(i, sid) {
 }
 
 // ============================================================
+//  Compare (two executors side by side)
+// ============================================================
+
+const shortStatus = (d) => (!d.updateStatus ? 'Outdated' : d.detected ? 'Detected' : 'Online');
+const statusColor = (d) => (!d.updateStatus ? '#ff6b81' : d.detected ? '#ffd24d' : '#3ddc84');
+
+async function buildCompare(nameA, nameB) {
+  const load = async (n) => {
+    const d = await weao(`/status/exploits/${encodeURIComponent(n)}`);
+    if (!d || d.error) throw new Error(`No data found for **${n}**.`);
+    return d;
+  };
+  const [A, B] = await Promise.all([load(nameA), load(nameB)]);
+  const na = String(A.title ?? nameA);
+  const nb = String(B.title ?? nameB);
+
+  const num = (v) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+  const better = (x, y) => (x === null || y === null || x === y ? null : x > y ? 'a' : 'b');
+  const flag = (v) => (v === true ? 1 : v === false ? 0 : null);
+  const yn = (v) => (v === true ? '✅ Yes' : v === false ? '❌ No' : 'N/A');
+  const score = (d) => (d.updateStatus ? (d.detected ? 1 : 2) : 0);
+  const trophy = (w, side) => (w === side ? ' 🏆' : '');
+  const meter = (v) => (v === null ? '`N/A`' : `${bar(v, 100, 10)} ${code(`${v}%`)}`);
+
+  const info = [
+    ['Status', `${statusOf(A).icon} ${shortStatus(A)}`, `${statusOf(B).icon} ${shortStatus(B)}`, better(score(A), score(B))],
+    ['Detection', A.detected ? '🟡 Detected' : '🟢 Undetected', B.detected ? '🟡 Detected' : '🟢 Undetected', better(A.detected ? 0 : 1, B.detected ? 0 : 1)],
+    ['Pricing', A.free ? 'Free' : 'Paid', B.free ? 'Free' : 'Paid', null],
+    ['Platform', A.platform ?? 'N/A', B.platform ?? 'N/A', null],
+    ['Version', code(A.version ?? 'N/A'), code(B.version ?? 'N/A'), null],
+  ];
+  const metrics = [
+    ['sUNC', num(A.suncPercentage), num(B.suncPercentage)],
+    ['UNC', num(A.uncPercentage), num(B.uncPercentage)],
+  ].map(([l, x, y]) => [l, x, y, better(x, y)]);
+  const feats = [
+    ['Raknet', yn(A.raknet), yn(B.raknet), better(flag(A.raknet), flag(B.raknet))],
+    ['Decompiler', yn(A.decompiler), yn(B.decompiler), better(flag(A.decompiler), flag(B.decompiler))],
+  ];
+
+  const infoBlock = info.map(([l, x, y, w]) => `**${l}**\n▸ ${na}: ${x}${trophy(w, 'a')}\n▸ ${nb}: ${y}${trophy(w, 'b')}`).join('\n\n');
+  const metricBlock = metrics.map(([l, x, y, w]) => `**${l}**\n${na}  ${meter(x)}${trophy(w, 'a')}\n${nb}  ${meter(y)}${trophy(w, 'b')}`).join('\n\n');
+  const featBlock = feats.map(([l, x, y, w]) => `**${l}**  ${na}: ${x}${trophy(w, 'a')}  ·  ${nb}: ${y}${trophy(w, 'b')}`).join('\n');
+
+  const all = [...info, ...metrics, ...feats].map(r => r[3]).filter(Boolean);
+  const wa = all.filter(w => w === 'a').length;
+  const wb = all.filter(w => w === 'b').length;
+  const verdict = wa === wb
+    ? `🤝 Dead even on the categories that can be compared (${wa} wins each).`
+    : `🏆 **${wa > wb ? na : nb}** leads, winning ${Math.max(wa, wb)} of ${wa + wb} categories.`;
+
+  const buf = await banner.versus({
+    nameA: na, nameB: nb, statusA: shortStatus(A), statusB: shortStatus(B),
+    colorA: statusColor(A), colorB: statusColor(B),
+  });
+  const link = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
+  const buttons = [];
+  const sa = link(A.websitelink ?? A.website);
+  const sb = link(B.websitelink ?? B.website);
+  if (sa) buttons.push({ label: clip(`${na} website`, 60), url: sa });
+  if (sb) buttons.push({ label: clip(`${nb} website`, 60), url: sb });
+  buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
+
+  return {
+    buf,
+    c: card({
+      tag: 'Compare', title: `${na} vs ${nb}`, body: verdict,
+      image: buf ? 'attachment://compare.png' : undefined,
+      blocks: [infoBlock, metricBlock, featBlock],
+      buttons, footer: 'Powered by WEAO · use /check for full details on one',
+    }),
+  };
+}
+
+// ============================================================
+//  ScriptBlox search (flip through results, copy the script)
+// ============================================================
+
+const SB = 'https://scriptblox.com';
+const SS_TTL = 15 * 60 * 1000;
+const ssSessions = new Map(); // sessionId -> { userId, query, items, i, expires }
+setInterval(() => { const now = Date.now(); for (const [k, s] of ssSessions) if (s.expires <= now) ssSessions.delete(k); }, 60000).unref();
+
+const sbImage = (u) => (!u ? null : /^https?:\/\//i.test(u) ? u : `${SB}${String(u).startsWith('/') ? '' : '/'}${u}`);
+
+async function sbGet(pathAndQuery) {
+  let res;
+  try {
+    res = await fetch(`${SB}${pathAndQuery}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; DiscordBot)', Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch { throw new Error('Could not reach ScriptBlox right now.'); }
+  if (res.status === 429) throw new Error('ScriptBlox is rate limiting me, try again in a bit.');
+  if (!res.ok) throw new Error(`ScriptBlox returned an error (${res.status}).`);
+  return res.json().catch(() => null);
+}
+
+async function sbSearch(query, opts = {}) {
+  const params = new URLSearchParams({ q: query, max: '20', ...opts });
+  const j = await sbGet(`/api/script/search?${params}`);
+  const list = Array.isArray(j?.result?.scripts) ? j.result.scripts : [];
+  // Patched scripts sink to the bottom, everything else keeps ScriptBlox's order.
+  return list.filter(s => s?.title && s?.slug).sort((a, b) => Number(!!a.isPatched) - Number(!!b.isPatched));
+}
+
+function buildScriptCard(sid, s) {
+  const it = s.items[s.i];
+  const total = s.items.length;
+  const paid = String(it.scriptType ?? '').toLowerCase() === 'paid';
+  const tags = [
+    it.verified ? '✅ Verified' : null,
+    it.key ? '🔑 Key system' : '🔓 No key',
+    paid ? '💸 Paid' : '🆓 Free',
+    it.isUniversal ? '🌍 Universal' : null,
+    it.isPatched ? '⚠️ Patched' : null,
+  ].filter(Boolean).join('  ·  ');
+  const updated = Date.parse(it.updatedAt ?? it.createdAt ?? '');
+  const preview = it.script
+    ? `**Preview**\n\`\`\`lua\n${clip(String(it.script).replace(/`/g, "'"), 360)}\n\`\`\``
+    : null;
+  const id = (act) => `ss:${sid}:${act}`;
+  const last = total - 1;
+  return card({
+    tag: 'Scripts',
+    title: clip(it.title, 120),
+    body: tags,
+    image: sbImage(it.image) ?? sbImage(it.game?.imageUrl) ?? undefined,
+    blocks: preview ? [preview] : undefined,
+    fields: [
+      ['Game', it.isUniversal ? 'Universal (any game)' : (it.game?.name ?? 'Unknown')],
+      ['Views', code(Number(it.views ?? 0).toLocaleString('en-US'))],
+      ...(Number.isFinite(updated) ? [['Updated', ts(updated)]] : []),
+    ],
+    rows: [
+      [
+        { label: 'First', emoji: '⏮️', id: id('f'), disabled: s.i === 0 },
+        { label: 'Prev', emoji: '◀️', id: id('p'), disabled: s.i === 0 },
+        { label: `${s.i + 1} / ${total}`, id: 'noop', disabled: true },
+        { label: 'Next', emoji: '▶️', id: id('n'), disabled: s.i >= last },
+        { label: 'Last', emoji: '⏭️', id: id('l'), disabled: s.i >= last },
+      ],
+      [
+        { label: 'Copy script', emoji: '📋', id: id('c'), style: ButtonStyle.Success },
+        { label: 'View on ScriptBlox', url: `${SB}/script/${encodeURIComponent(it.slug)}` },
+      ],
+    ],
+    footer: `Powered by ScriptBlox.com · results for "${clip(s.query, 40)}"`,
+  });
+}
+
+async function ssButton(i, sid, act) {
+  const s = ssSessions.get(sid);
+  if (!s || s.expires <= Date.now()) { ssSessions.delete(sid); return fail(i, 'This search expired. Run /script-search again.'); }
+  if (i.user.id !== s.userId) return fail(i, 'Only the person who ran the search can use these buttons. Run /script-search yourself.');
+  const it = s.items[s.i];
+
+  if (act === 'c') {
+    await i.deferReply({ flags: EPHEMERAL });
+    let src = typeof it.script === 'string' ? it.script : null;
+    if (!src) {
+      try { src = (await sbGet(`/api/script/${encodeURIComponent(it.slug)}`))?.script?.script ?? null; } catch { /* handled below */ }
+    }
+    if (!src) return fail(i, 'Could not load the script from ScriptBlox. Use the View button instead.');
+    if (src.length <= 1850 && !src.includes('```')) return i.editReply({ content: `\`\`\`lua\n${src}\n\`\`\`` });
+    return i.editReply({
+      content: 'That script is long, so it is attached as a file.',
+      files: [new AttachmentBuilder(Buffer.from(src, 'utf8'), { name: `${String(it.slug).slice(0, 60)}.lua` })],
+    });
+  }
+
+  const last = s.items.length - 1;
+  if (act === 'f') s.i = 0;
+  else if (act === 'p') s.i = Math.max(0, s.i - 1);
+  else if (act === 'n') s.i = Math.min(last, s.i + 1);
+  else if (act === 'l') s.i = last;
+  else return;
+  s.expires = Date.now() + SS_TTL;
+  return i.update({ components: [buildScriptCard(sid, s)], flags: V2, allowedMentions: NO_PINGS });
+}
+
+// ============================================================
+//  Welcomer
+// ============================================================
+
+async function sendWelcome(channel, guild, user, { ping = true } = {}) {
+  const name = user.displayName ?? user.username;
+  const avatar = user.displayAvatarURL({ size: 256, extension: 'png' });
+  const buf = await banner.welcome({ userName: name, serverName: guild.name, avatarUrl: avatar, count: guild.memberCount });
+  const c = card({
+    tag: 'Welcome',
+    title: clip(`Welcome to ${guild.name}, ${name}`, 150),
+    body: `Hey ${user}, glad you're here. You are member **#${guild.memberCount}**.`,
+    image: buf ? 'attachment://welcome.png' : undefined,
+    thumb: buf ? undefined : avatar,
+    fields: [['Account created', `${ts(user.createdTimestamp, 'D')} (${ts(user.createdTimestamp)})`]],
+    footer: `ID: ${user.id}`,
+  });
+  return channel.send({
+    components: [c],
+    files: buf ? [new AttachmentBuilder(buf, { name: 'welcome.png' })] : [],
+    flags: V2,
+    allowedMentions: ping ? { users: [user.id] } : NO_PINGS,
+  });
+}
+
+client.on(Events.GuildMemberAdd, async (member) => {
+  try {
+    if (member.user.bot) return;
+    const cfg = welcomeCfg.data[member.guild.id];
+    if (!cfg?.channelId) return;
+    const channel = await member.guild.channels.fetch(cfg.channelId).catch(() => null);
+    if (!channel) return;
+    await sendWelcome(channel, member.guild, member.user);
+  } catch (e) { console.error('Welcomer error:', e.message); }
+});
+
+// ============================================================
 //  Button router
 // ============================================================
 
@@ -1298,6 +1592,8 @@ async function onButton(i) {
       return i.update({ components: [buildWarnings(i.guildId, user, a[2], Number(a[1]))], flags: V2, allowedMentions: NO_PINGS });
     }
 
+    case 'ss': return ssButton(i, a[0], a[1]);
+
     case 'vf': {
       if (a[0] === 'go') return i.inGuild() ? vfStart(i) : fail(i, 'Press Verify inside the server.');
       if (a[0] === 'ans') return vfAsk(i, a[1]);
@@ -1332,7 +1628,7 @@ async function onButton(i) {
 //  Command router
 // ============================================================
 
-const DM_SAFE = new Set(['ping', 'botinfo', 'uptime', 'help', 'roblox-version', 'check', 'exploits', 'avatar', 'cat', 'dog', 'rat']);
+const DM_SAFE = new Set(['ping', 'botinfo', 'uptime', 'help', 'roblox-version', 'check', 'exploits', 'avatar', 'cat', 'dog', 'rat', 'compare', 'script-search']);
 
 async function onCommand(i) {
   const handler = commands[i.commandName];

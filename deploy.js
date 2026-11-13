@@ -87,6 +87,26 @@ const commands = [
     .addStringOption(o => o.setName('exploit').setDescription('Executor name').setRequired(true).setAutocomplete(true))
     .addIntegerOption(o => o.setName('count').setDescription('How many entries to show (1-5)').setMinValue(1).setMaxValue(5).setRequired(false)),
 
+  new SlashCommandBuilder()
+    .setName('compare')
+    .setDescription('Compare two executors side by side')
+    .addStringOption(o => o.setName('exploit1').setDescription('First executor').setRequired(true).setAutocomplete(true))
+    .addStringOption(o => o.setName('exploit2').setDescription('Second executor').setRequired(true).setAutocomplete(true)),
+
+  new SlashCommandBuilder()
+    .setName('script-search')
+    .setDescription('Search ScriptBlox for scripts and flip through the results')
+    .addStringOption(o => o.setName('game').setDescription('Game or script name, e.g. Hide and Seek Extreme').setRequired(true).setMaxLength(100))
+    .addStringOption(o => o.setName('sort').setDescription('Sort order').setRequired(false)
+      .addChoices(
+        { name: 'Recently updated', value: 'updatedAt' },
+        { name: 'Most viewed', value: 'views' },
+        { name: 'Newest', value: 'createdAt' },
+        { name: 'Most liked', value: 'likeCount' },
+      ))
+    .addBooleanOption(o => o.setName('no_key').setDescription('Only scripts without a key system').setRequired(false))
+    .addBooleanOption(o => o.setName('verified').setDescription('Only verified scripts').setRequired(false)),
+
   // ----- Community -----
   new SlashCommandBuilder()
     .setName('poll')
@@ -177,6 +197,13 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption(o => o.setName('channel').setDescription('The honeypot channel').addChannelTypes(...TEXT_CHANNELS).setRequired(true))
     .addBooleanOption(o => o.setName('working').setDescription('true = honeypot active, false = stop it').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('welcomer')
+    .setDescription('Welcome new members with a card and a welcome image')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('Channel for welcome messages').addChannelTypes(...TEXT_CHANNELS).setRequired(false))
+    .addBooleanOption(o => o.setName('off').setDescription('Turn the welcomer off').setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('verification')
