@@ -1,11 +1,10 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const {
   Client, GatewayIntentBits, Events, MessageFlags, ActivityType, ComponentType, PermissionFlagsBits,
-  ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SeparatorSpacingSize,
-  MediaGalleryBuilder, MediaGalleryItemBuilder, SectionBuilder, ThumbnailBuilder,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
+  TextDisplayBuilder, ActionRowBuilder, ButtonStyle, AttachmentBuilder,
   ModalBuilder, TextInputBuilder, TextInputStyle,
 } = require('discord.js');
 const banner = require('./banner');
@@ -34,20 +33,8 @@ const UA = { 'User-Agent': 'WEAO-3PService' };
 const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || __dirname;
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch { /* already exists */ }
 
-function store(file, fallback) {
-  const p = path.join(DATA_DIR, file);
-  const read = () => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
-  const box = { data: read() };
-  const save = () => {
-    try { fs.writeFileSync(p, JSON.stringify(box.data, null, 2)); }
-    catch (e) { console.error(`Could not save ${file}:`, e.message); }
-  };
-  // Re-reads the file into box.data and returns it. Use before a diff that must not
-  // trust a stale in-memory copy (e.g. if the process restarted or a second instance
-  // of the bot wrote to this file between ticks).
-  const reload = () => { box.data = read(); return box.data; };
-  return { get data() { return box.data; }, set data(v) { box.data = v; }, save, reload };
-}
+const { createStore } = require('./storage');
+const store = (file, fallback) => createStore(DATA_DIR, file, fallback);
 
 const warnings = store('warnings.json', {});
 const giveaways = store('giveaways.json', {});
@@ -71,66 +58,9 @@ const welcomeCfg = store('welcomer.json', {});
 //  UI kit
 // ============================================================
 
-const TAG_ICON = {
-  Utility: '⚙️', 'Server info': '🏠', 'User info': '👤', Avatar: '🖼️', 'Bot info': '🤖',
-  Roblox: '🎮', 'Exploit status': '📡', Exploits: '📡', Poll: '📊', Giveaway: '🎁',
-  'Giveaway ended': '🏆', Moderation: '🛡️', Announcement: '📣', Animals: '🐾',
-  Help: '📖', Error: '⚠️', Confirmation: '❓',
-  'Roblox update': '🔄', Rollback: '⏪', 'Future build': '🧪', 'Exploit update': '⚡',
-  Changelog: '📝', Setup: '🛠️', Honeypot: '🍯', Verification: '✅', Compare: '⚖️', Scripts: '📜', Welcome: '👋',
-  'Script status': '📶',
-};
+const { card, bar } = require('./ui');
 
-const text = (s) => new TextDisplayBuilder().setContent(String(s || '\u200b'));
-const sep = () => new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true);
-
-function toButton(b) {
-  const btn = new ButtonBuilder().setLabel(b.label);
-  if (b.emoji) btn.setEmoji(b.emoji);
-  if (b.url) return btn.setStyle(ButtonStyle.Link).setURL(b.url);
-  return btn.setStyle(b.style ?? ButtonStyle.Secondary).setCustomId(b.id).setDisabled(!!b.disabled);
-}
-
-// No accent color is set on purpose, so containers render without a side stripe.
-// Layout: tag, image, heading + description, blocks, fields, buttons, footer. Dividers between groups.
-function card({ tag, title, body, thumb, image, blocks, fields, buttons, rows, footer }) {
-  const c = new ContainerBuilder();
-  if (tag) c.addTextDisplayComponents(text(`-# ${TAG_ICON[tag] ?? '•'} ${tag.toUpperCase()}`));
-  if (image) {
-    c.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(image)));
-    c.addSeparatorComponents(sep());
-  }
-  const head = [title && `## ${title}`, body].filter(Boolean).join('\n');
-  if (thumb && head) {
-    c.addSectionComponents(
-      new SectionBuilder().addTextDisplayComponents(text(head)).setThumbnailAccessory(new ThumbnailBuilder().setURL(thumb))
-    );
-  } else if (head) {
-    c.addTextDisplayComponents(text(head));
-  }
-  for (const b of blocks ?? []) {
-    c.addSeparatorComponents(sep());
-    c.addTextDisplayComponents(text(b));
-  }
-  if (fields?.length) {
-    c.addSeparatorComponents(sep());
-    c.addTextDisplayComponents(text(fields.map(([k, v]) => `▸ **${k}:** ${v ?? 'N/A'}`).join('\n')));
-  }
-  const allRows = (rows ?? (buttons ? [buttons] : [])).filter(r => r?.length).slice(0, 5);
-  if (allRows.length) {
-    c.addSeparatorComponents(sep());
-    for (const r of allRows) {
-      c.addActionRowComponents(new ActionRowBuilder().addComponents(r.slice(0, 5).map(toButton)));
-    }
-  }
-  if (footer) {
-    c.addSeparatorComponents(sep());
-    c.addTextDisplayComponents(text(`-# ${footer}`));
-  }
-  return c;
-}
-
-const errCard = (msg) => card({ tag: 'Error', title: 'Something went wrong', body: msg });
+const errCard = (msg) => card({ tag: 'Error', title: 'Couldn’t complete that', body: msg });
 
 // ============================================================
 //  Helpers
@@ -139,12 +69,9 @@ const errCard = (msg) => card({ tag: 'Error', title: 'Something went wrong', bod
 const ts = (ms, style = 'R') => `<t:${Math.floor(ms / 1000)}:${style}>`;
 const code = (s) => `\`${s}\``;
 const clip = (s, max) => (String(s).length > max ? `${String(s).slice(0, max - 1)}…` : String(s));
-const newId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
-const bar = (value, total, size = 12) => {
-  const filled = total ? Math.round((value / total) * size) : 0;
-  return '▰'.repeat(filled) + '▱'.repeat(size - filled);
-};
-const latencyIcon = (ms) => (ms < 150 ? '🟢' : ms < 400 ? '🟡' : '🔴');
+const newId = () => randomUUID().replace(/-/g, '');
+const latencyIcon = (ms) => (!Number.isFinite(ms) || ms < 0 ? 'Connecting' : ms < 150 ? 'Good' : ms < 400 ? 'Fair' : 'Slow');
+const latency = (ms) => (!Number.isFinite(ms) || ms < 0 ? 'Connecting…' : `${code(`${Math.round(ms)}ms`)} · ${latencyIcon(ms)}`);
 
 function fmtDuration(ms) {
   const s = Math.floor(ms / 1000) % 60;
@@ -205,17 +132,19 @@ async function modGuard(i, member, { action }) {
 
 // Ephemeral Confirm / Cancel prompt. Resolves true only if the invoker confirms.
 async function confirm(i, { title, body, label = 'Confirm' }) {
-  await i.reply({
+  const payload = {
     components: [card({
       tag: 'Confirmation', title, body, footer: 'This prompt expires in 30 seconds',
       rows: [[
-        { label, id: `c:${i.id}:y`, style: ButtonStyle.Danger },
+        { label, id: `c:${i.id}:y`, style: ButtonStyle.Secondary },
         { label: 'Cancel', id: `c:${i.id}:n`, style: ButtonStyle.Secondary },
       ]],
     })],
     flags: V2 | EPHEMERAL,
     allowedMentions: NO_PINGS,
-  });
+  };
+  if (i.deferred) await i.editReply({ ...payload, flags: V2 });
+  else await i.reply(payload);
   const msg = await i.fetchReply();
   try {
     const b = await msg.awaitMessageComponent({
@@ -247,9 +176,9 @@ async function notify(user, guild, title, fields) {
 // ============================================================
 
 function statusOf(d) {
-  if (!d.updateStatus) return { icon: '🔴', label: 'Outdated' };
-  if (d.detected) return { icon: '🟡', label: 'Updated, but detected' };
-  return { icon: '🟢', label: 'Online and undetected' };
+  if (!d.updateStatus) return { icon: '', label: 'Outdated' };
+  if (d.detected) return { icon: '', label: 'Updated, but detected' };
+  return { icon: '', label: 'Online and undetected' };
 }
 
 async function buildCheck(exploit) {
@@ -257,13 +186,13 @@ async function buildCheck(exploit) {
   if (!d || d.error) throw new Error(`No data found for **${exploit}**.`);
   const st = statusOf(d);
   const meter = (v) => (v !== undefined && v !== null ? `${bar(Number(v), 100, 10)} ${code(`${v}%`)}` : 'N/A');
-  const yn = (v) => (v === true ? '✅ Yes' : v === false ? '❌ No' : 'N/A');
+  const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : 'N/A');
   return card({
     tag: 'Exploit status',
     title: d.title ?? exploit,
     body: `${st.icon} **${st.label}**\n${d.updateStatus ? 'Working on the latest Roblox version.' : 'Not updated for the latest Roblox version.'}`,
     fields: [
-      ['Detection', d.detected ? '🟡 Detected' : '🟢 Undetected'],
+      ['Detection', d.detected ? 'Detected' : 'Undetected'],
       ['Pricing', d.free ? 'Free' : 'Paid'],
       ['sUNC', meter(d.suncPercentage)],
       ['UNC', meter(d.uncPercentage)],
@@ -273,7 +202,7 @@ async function buildCheck(exploit) {
       ['Platform', d.platform ?? 'N/A'],
     ],
     rows: [[
-      { label: 'Refresh', emoji: '🔄', id: `r:check:${exploit}`, style: ButtonStyle.Primary },
+      { label: 'Refresh', id: `r:check:${exploit}`, style: ButtonStyle.Secondary },
       { label: 'WEAO', url: 'https://weao.xyz' },
     ]],
     footer: `Powered by WEAO · checked just now`,
@@ -288,7 +217,7 @@ async function buildRobloxVersion() {
     body: code(d.version ?? 'N/A'),
     fields: [['Updated', d.updatedDate ?? 'N/A']],
     rows: [[
-      { label: 'Refresh', emoji: '🔄', id: 'r:rv', style: ButtonStyle.Primary },
+      { label: 'Refresh', id: 'r:rv', style: ButtonStyle.Secondary },
       { label: 'WEAO', url: 'https://weao.xyz' },
     ]],
     footer: 'Powered by WEAO',
@@ -302,17 +231,17 @@ async function buildExploits(platform = 'all') {
   if (!list.length) throw new Error(`No exploits found for **${platform}**.`);
   const line = (e) => `**${e.title}** · ${e.free ? 'Free' : 'Paid'}${e.platform ? ` · ${e.platform}` : ''}`;
   const groups = [
-    ['🟢 Online and undetected', list.filter(e => e.updateStatus && !e.detected)],
-    ['🟡 Updated, but detected', list.filter(e => e.updateStatus && e.detected)],
-    ['🔴 Outdated', list.filter(e => !e.updateStatus)],
+    ['Online and undetected', list.filter(e => e.updateStatus && !e.detected)],
+    ['Updated, but detected', list.filter(e => e.updateStatus && e.detected)],
+    ['Outdated', list.filter(e => !e.updateStatus)],
   ].filter(([, l]) => l.length);
   return card({
     tag: 'Exploits',
     title: platform === 'all' ? 'All executors' : `${platform} executors`,
-    body: `${list.length} tracked · ${groups.map(([h, l]) => `${h.split(' ')[0]} ${l.length}`).join('  ')}`,
+    body: `${list.length} tracked · ${groups.map(([h, l]) => `${l.length} ${h.toLowerCase()}`).join(' · ')}`,
     blocks: groups.map(([h, l]) => `**${h}** (${l.length})\n${clip(l.map(line).join('\n'), 1100)}`),
     rows: [[
-      { label: 'Refresh', emoji: '🔄', id: `r:ex:${platform}`, style: ButtonStyle.Primary },
+      { label: 'Refresh', id: `r:ex:${platform}`, style: ButtonStyle.Secondary },
       { label: 'WEAO', url: 'https://weao.xyz' },
     ]],
     footer: 'Powered by WEAO · use /check for full details on one',
@@ -332,7 +261,7 @@ async function buildAnimal(kind) {
   return card({
     tag: 'Animals', title: a.title, image: url, footer: a.footer,
     rows: [[
-      { label: 'Another one', emoji: '🔁', id: `r:an:${kind}`, style: ButtonStyle.Primary },
+      { label: 'Another one', id: `r:an:${kind}`, style: ButtonStyle.Secondary },
       { label: 'Open image', url },
     ]],
   });
@@ -348,11 +277,11 @@ function buildBotInfo() {
       ['Servers', code(client.guilds.cache.size)],
       ['Commands', code(Object.keys(commands).length)],
       ['Uptime', code(fmtDuration(Date.now() - startTime))],
-      ['Gateway ping', `${latencyIcon(client.ws.ping)} ${code(`${Math.round(client.ws.ping)}ms`)}`],
+      ['Gateway ping', latency(client.ws.ping)],
       ['Memory', code(`${(process.memoryUsage().rss / 1048576).toFixed(1)} MB`)],
       ['Runtime', `${code('discord.js v14')} on ${code(process.version)}`],
     ],
-    rows: [[{ label: 'Refresh', emoji: '🔄', id: 'r:bot', style: ButtonStyle.Primary }]],
+    rows: [[{ label: 'Refresh', id: 'r:bot', style: ButtonStyle.Secondary }]],
     footer: `ID: ${client.user.id}`,
   });
 }
@@ -360,19 +289,19 @@ function buildBotInfo() {
 // ---------- script status ----------
 
 const STATUS_CHANNELS = [
-  ['🚀', 'Loader', '1574996178079055882'],
-  ['🎯', 'One Tap', '1574995696317235211'],
-  ['🙈', 'Hide and Seek', '1574996008910463056'],
-  ['🗼', 'Troll is a pinning tower 2', '1574996135058341979'],
-  ['🧠', 'Throw Food For Brainrots', '1575741262315913246'],
+  ['', 'Loader', '1574996178079055882'],
+  ['', 'One Tap', '1574995696317235211'],
+  ['', 'Hide and Seek', '1574996008910463056'],
+  ['', 'Troll is a pinning tower 2', '1574996135058341979'],
+  ['', 'Throw Food For Brainrots', '1575741262315913246'],
 ];
 
 function buildStatus() {
   return card({
     tag: 'Script status',
-    title: '📡 Status Center',
+    title: 'Script status',
     body: 'Tap a channel below to check the latest status.',
-    blocks: STATUS_CHANNELS.map(([icon, name, id]) => `${icon} **${name}**\n╰ <#${id}>`),
+    blocks: [STATUS_CHANNELS.map(([, name, id]) => `**${name}**  <#${id}>`).join('\n')],
     footer: `${STATUS_CHANNELS.length} status channels`,
   });
 }
@@ -380,12 +309,12 @@ function buildStatus() {
 // ---------- help ----------
 
 const HELP = {
-  utility: ['⚙️ Utility', [
+  utility: ['Utility', [
     ['/ping', 'Bot and gateway latency'], ['/server', 'Server overview'], ['/userinfo', 'Profile of a member'],
     ['/avatar', 'Full-size avatar with download links'], ['/botinfo', 'Bot stats'], ['/uptime', 'How long the bot has been up'],
     ['/help', 'This menu'], ['/status', 'Status channels for every script'],
   ]],
-  roblox: ['🎮 Roblox', [
+  roblox: ['Roblox', [
     ['/check', 'Full status report for one exploit'], ['/exploits', 'Status overview of every tracked exploit'],
     ['/roblox-version', 'Current Roblox version hash'],
     ['/roblox-channel', 'Auto-post Roblox updates, future builds and rollbacks per platform'],
@@ -394,12 +323,12 @@ const HELP = {
     ['/compare', 'Two executors side by side: status, sUNC, UNC, price, platform'],
     ['/script-search', 'Search ScriptBlox, flip through results and copy scripts'],
   ]],
-  community: ['🎉 Community', [
+  community: ['Community', [
     ['/poll', 'Timed poll with vote buttons and auto results'], ['/giveaway', 'Giveaway with an Enter button'],
     ['/welcomer', 'Welcome new members with a card and image'],
     ['/cat', 'Random cat'], ['/dog', 'Random dog'], ['/rat', 'Random rat'],
   ]],
-  moderation: ['🛡️ Moderation', [
+  moderation: ['Moderation', [
     ['/warn', 'Warn a member (they get a DM)'], ['/warnings', 'Paged warning history'], ['/clearwarnings', 'Wipe a member\'s warnings'],
     ['/timeout', 'Timeout with durations like 10m or 2h'], ['/kick', 'Kick a member'], ['/ban', 'Ban with optional message cleanup'],
     ['/unban', 'Unban by user ID'], ['/ghost', 'Strip every role from a member'], ['/purge', 'Bulk delete, optionally from one user'],
@@ -412,10 +341,10 @@ function buildHelp(cat = 'overview') {
     ? Object.values(HELP).map(([name, cmds]) => `**${name}** · ${cmds.length} commands\n-# ${cmds.slice(0, 4).map(c => c[0]).join('  ')}${cmds.length > 4 ? '  …' : ''}`)
     : [HELP[cat][1].map(([c, d]) => `**${c}**  ${d}`).join('\n')];
   const buttons = [
-    { label: 'Overview', id: 'help:overview', style: cat === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary },
+    { label: 'Overview', id: 'help:overview', active: cat === 'overview' },
     ...Object.entries(HELP).map(([key, [name]]) => ({
-      label: name.split(' ')[1], emoji: name.split(' ')[0], id: `help:${key}`,
-      style: cat === key ? ButtonStyle.Primary : ButtonStyle.Secondary,
+      label: name, id: `help:${key}`,
+      active: cat === key,
     })),
   ];
   return card({
@@ -436,7 +365,7 @@ const WARN_PER_PAGE = 5;
 function buildWarnings(guildId, user, ownerId, page = 0) {
   const list = (warnings.data[warnKey(guildId, user.id)] ?? []).slice().reverse();
   if (!list.length) {
-    return card({ tag: 'Moderation', title: `Warnings for ${user.username}`, body: '✨ Clean record. No warnings on file.', thumb: user.displayAvatarURL({ size: 128 }) });
+    return card({ tag: 'Moderation', title: `Warnings for ${user.username}`, body: 'No warnings on file.', thumb: user.displayAvatarURL({ size: 128 }) });
   }
   const pages = Math.ceil(list.length / WARN_PER_PAGE);
   page = Math.min(Math.max(page, 0), pages - 1);
@@ -449,9 +378,9 @@ function buildWarnings(guildId, user, ownerId, page = 0) {
     body: `${code(list.length)} total, newest first`,
     blocks: [lines.join('\n\n')],
     rows: pages > 1 ? [[
-      { label: 'Previous', emoji: '◀️', id: `wp:${user.id}:${page - 1}:${ownerId}`, disabled: page === 0 },
+      { label: 'Previous', id: `wp:${user.id}:${page - 1}:${ownerId}`, disabled: page === 0 },
       { label: `Page ${page + 1} / ${pages}`, id: 'noop', disabled: true },
-      { label: 'Next', emoji: '▶️', id: `wp:${user.id}:${page + 1}:${ownerId}`, disabled: page >= pages - 1 },
+      { label: 'Next', id: `wp:${user.id}:${page + 1}:${ownerId}`, disabled: page >= pages - 1 },
     ]] : undefined,
   });
 }
@@ -473,19 +402,19 @@ function pollTally(p) {
 function renderPoll(p) {
   const { total, counts, winners } = pollTally(p);
   const lines = p.options.map((o, n) => {
-    const lead = p.ended && winners.includes(n) ? '🏆 ' : '';
+    const lead = p.ended && winners.includes(n) ? 'Winner · ' : '';
     return `${lead}**${n + 1}. ${o}**\n${bar(counts[n], total)} ${code(counts[n])} · ${total ? Math.round((counts[n] / total) * 100) : 0}%`;
   });
   return card({
     tag: 'Poll',
     title: p.question,
     body: p.ended
-      ? '🔒 This poll is closed.'
+      ? 'This poll is closed.'
       : `Tap an option to vote. Tap it again to remove your vote.${p.endsAt ? `\nEnds ${ts(p.endsAt)} (${ts(p.endsAt, 'f')})` : ''}`,
     blocks: [lines.join('\n\n')],
     rows: [
       p.options.map((o, n) => ({ label: `${n + 1}. ${clip(o, 24)}`, id: `poll:v:${p.id}:${n}`, disabled: p.ended })),
-      p.ended ? [] : [{ label: 'End poll', emoji: '🔒', id: `poll:end:${p.id}`, style: ButtonStyle.Danger }],
+      p.ended ? [] : [{ label: 'End poll', id: `poll:end:${p.id}`, style: ButtonStyle.Secondary }],
     ],
     footer: `${total} vote${total === 1 ? '' : 's'} · started by ${p.authorName}`,
   });
@@ -494,7 +423,7 @@ function renderPoll(p) {
 function renderPollResults(p) {
   const { total, counts, winners } = pollTally(p);
   const order = p.options.map((o, n) => ({ o, n, c: counts[n] })).sort((a, b) => b.c - a.c);
-  const lines = order.map(({ o, n, c }) => `${winners.includes(n) ? '🏆 ' : ''}**${o}**\n${bar(c, total)} ${code(c)} · ${total ? Math.round((c / total) * 100) : 0}%`);
+  const lines = order.map(({ o, n, c }) => `${winners.includes(n) ? 'Winner · ' : ''}**${o}**\n${bar(c, total)} ${code(c)} · ${total ? Math.round((c / total) * 100) : 0}%`);
   let headline;
   if (!total) headline = 'Nobody voted.';
   else if (winners.length === 1) headline = `**${p.options[winners[0]]}** wins with ${code(counts[winners[0]])} vote${counts[winners[0]] === 1 ? '' : 's'} (${Math.round((counts[winners[0]] / total) * 100)}%).`;
@@ -502,7 +431,7 @@ function renderPollResults(p) {
   const url = pollUrl(p);
   return card({
     tag: 'Poll',
-    title: `📊 Results: ${p.question}`,
+    title: `Results: ${p.question}`,
     body: headline,
     blocks: [lines.join('\n\n')],
     fields: [['Total votes', code(total)], ['Started by', p.authorId ? `<@${p.authorId}>` : p.authorName]],
@@ -548,14 +477,14 @@ function renderGiveaway(g) {
     const won = g.winnerIds?.length ? g.winnerIds.map(id => `<@${id}>`).join(', ') : 'No valid entries';
     return card({
       tag: 'Giveaway ended',
-      title: `🏆 ${g.prize}`,
+      title: `${g.prize}`,
       fields: [[g.winnerIds?.length > 1 ? 'Winners' : 'Winner', won], ['Entries', code(g.entries.length)], ['Hosted by', `<@${g.hostId}>`]],
       rows: [[{ label: 'Giveaway ended', id: 'noop', disabled: true }]],
     });
   }
   return card({
     tag: 'Giveaway',
-    title: `🎁 ${g.prize}`,
+    title: `${g.prize}`,
     body: 'Press the button below to enter. Press it again to leave.',
     fields: [
       ['Ends', `${ts(g.endsAt)} (${ts(g.endsAt, 'f')})`],
@@ -563,7 +492,7 @@ function renderGiveaway(g) {
       ['Entries', code(g.entries.length)],
       ['Hosted by', `<@${g.hostId}>`],
     ],
-    rows: [[{ label: `Enter (${g.entries.length})`, emoji: '🎉', id: `gw:${g.id}`, style: ButtonStyle.Success }]],
+    rows: [[{ label: `Enter (${g.entries.length})`, id: `gw:${g.id}`, style: ButtonStyle.Secondary }]],
   });
 }
 
@@ -593,7 +522,7 @@ async function endGiveaway(id) {
     await channel.send({
       components: [card({
         tag: 'Giveaway ended',
-        title: g.winnerIds.length ? '🎉 We have a winner' : 'No winner',
+        title: g.winnerIds.length ? 'We have a winner' : 'No winner',
         body: g.winnerIds.length ? `Congrats ${list}, you won **${g.prize}**.` : `Nobody entered the giveaway for **${g.prize}**.`,
         rows: [[{ label: 'Jump to giveaway', url: msg.url }]],
       })],
@@ -642,15 +571,16 @@ const commands = {
     const gw = Math.round(client.ws.ping);
     return send(i, card({
       tag: 'Utility',
-      title: '🏓 Pong',
+      title: 'Pong',
       fields: [
-        ['Round trip', `${latencyIcon(rt)} ${code(`${rt}ms`)}`],
-        ['Gateway', `${latencyIcon(gw)} ${code(`${gw}ms`)}`],
+        ['Round trip', latency(rt)],
+        ['Gateway', latency(gw)],
       ],
     }));
   },
 
   async server(i) {
+    await i.deferReply();
     const g = i.guild;
     const owner = await g.fetchOwner().catch(() => null);
     const ch = g.channels.cache;
@@ -715,7 +645,7 @@ const commands = {
   async uptime(i) {
     return send(i, card({
       tag: 'Utility',
-      title: '⏱️ Uptime',
+      title: 'Uptime',
       fields: [
         ['Running for', code(fmtDuration(Date.now() - startTime))],
         ['Online since', ts(startTime, 'F')],
@@ -745,6 +675,7 @@ const commands = {
 
   // ===== Community =====
   async poll(i) {
+    await i.deferReply({ flags: EPHEMERAL });
     const question = i.options.getString('question');
     const channel = i.options.getChannel('channel') ?? i.channel;
     const ms = parseDuration(i.options.getString('duration'));
@@ -777,6 +708,7 @@ const commands = {
   },
 
   async giveaway(i) {
+    await i.deferReply({ flags: EPHEMERAL });
     const channel = i.options.getChannel('channel');
     const prize = i.options.getString('prize');
     const ms = parseDuration(i.options.getString('duration'));
@@ -806,6 +738,7 @@ const commands = {
 
   // ===== Moderation =====
   async warn(i) {
+    await i.deferReply();
     const user = i.options.getUser('user');
     const reason = i.options.getString('reason');
     const member = await i.guild.members.fetch(user.id).catch(() => null);
@@ -818,10 +751,10 @@ const commands = {
     await notify(user, i.guild, 'You received a warning', [['Reason', reason], ['Total warnings', code(warnings.data[key].length)]]);
     return send(i, card({
       tag: 'Moderation',
-      title: '⚠️ User warned',
+      title: 'User warned',
       thumb: user.displayAvatarURL({ size: 128 }),
       fields: [['User', `${user}`], ['Reason', reason], ['Total warnings', code(warnings.data[key].length)], ['By', `${i.user}`]],
-      buttons: [{ label: 'View history', id: `wp:${user.id}:0:${i.user.id}`, emoji: '📜' }],
+      buttons: [{ label: 'View history', id: `wp:${user.id}:0:${i.user.id}`, }],
     }));
   },
 
@@ -839,7 +772,7 @@ const commands = {
     delete warnings.data[key];
     warnings.save();
     return send(i, card({
-      tag: 'Moderation', title: '🧹 Warnings cleared',
+      tag: 'Moderation', title: 'Warnings cleared',
       fields: [['User', `${user}`], ['Removed', code(count)], ['By', `${i.user}`]],
     }));
   },
@@ -859,7 +792,7 @@ const commands = {
         deleted = await i.channel.bulkDelete(amount, true);
       }
       return send(i, card({
-        tag: 'Moderation', title: '🗑️ Purge complete',
+        tag: 'Moderation', title: 'Purge complete',
         fields: [['Deleted', code(deleted.size)], ['Requested', code(amount)], ...(target ? [['Filtered to', `${target}`]] : [])],
         footer: "Messages older than 14 days can't be bulk deleted" + (target ? ' · only the latest 100 messages are scanned' : ''),
       }));
@@ -867,6 +800,7 @@ const commands = {
   },
 
   async ban(i) {
+    await i.deferReply({ flags: EPHEMERAL });
     const user = i.options.getUser('user');
     const reason = i.options.getString('reason') ?? 'No reason provided';
     const days = i.options.getInteger('delete_days') ?? 0;
@@ -880,7 +814,7 @@ const commands = {
       if (member) await notify(user, i.guild, 'You were banned', [['Reason', reason]]);
       await i.guild.members.ban(user, { reason: `${reason} | by ${i.user.tag}`, deleteMessageSeconds: days * 86400 });
       return send(i, card({
-        tag: 'Moderation', title: '🔨 User banned',
+        tag: 'Moderation', title: 'User banned',
         thumb: user.displayAvatarURL({ size: 128 }),
         fields: [['User', `${user.tag}`], ['Reason', reason], ...(days ? [['Messages deleted', `${code(days)} day(s)`]] : []), ['By', `${i.user}`]],
       }));
@@ -888,18 +822,20 @@ const commands = {
   },
 
   async unban(i) {
+    await i.deferReply();
     const id = i.options.getString('userid').trim();
     if (!/^\d{15,22}$/.test(id)) return fail(i, 'That is not a valid user ID.');
     try {
       await i.guild.members.unban(id);
       return send(i, card({
-        tag: 'Moderation', title: '🔓 User unbanned',
+        tag: 'Moderation', title: 'User unbanned',
         fields: [['User ID', code(id)], ['By', `${i.user}`]],
       }));
     } catch { return fail(i, 'That user is not banned, or I cannot unban them.'); }
   },
 
   async kick(i) {
+    await i.deferReply();
     const member = i.options.getMember('user');
     const reason = i.options.getString('reason') ?? 'No reason provided';
     const problem = await modGuard(i, member, { action: 'kick' });
@@ -908,7 +844,7 @@ const commands = {
       await notify(member.user, i.guild, 'You were kicked', [['Reason', reason]]);
       await member.kick(`${reason} | by ${i.user.tag}`);
       return send(i, card({
-        tag: 'Moderation', title: '👢 User kicked',
+        tag: 'Moderation', title: 'User kicked',
         thumb: member.user.displayAvatarURL({ size: 128 }),
         fields: [['User', `${member.user.tag}`], ['Reason', reason], ['By', `${i.user}`]],
       }));
@@ -916,6 +852,7 @@ const commands = {
   },
 
   async timeout(i) {
+    await i.deferReply();
     const member = i.options.getMember('user');
     const ms = parseDuration(i.options.getString('duration'));
     const reason = i.options.getString('reason') ?? 'No reason provided';
@@ -926,7 +863,7 @@ const commands = {
       await member.timeout(ms, `${reason} | by ${i.user.tag}`);
       await notify(member.user, i.guild, 'You were timed out', [['Reason', reason], ['Ends', ts(Date.now() + ms)]]);
       return send(i, card({
-        tag: 'Moderation', title: '🔇 User timed out',
+        tag: 'Moderation', title: 'User timed out',
         thumb: member.user.displayAvatarURL({ size: 128 }),
         fields: [
           ['User', `${member.user}`], ['Duration', code(fmtDuration(ms))], ['Ends', ts(Date.now() + ms)],
@@ -937,6 +874,7 @@ const commands = {
   },
 
   async ghost(i) {
+    await i.deferReply({ flags: EPHEMERAL });
     const member = i.options.getMember('user');
     const problem = await modGuard(i, member, { action: 'ghost' });
     if (problem) return fail(i, problem);
@@ -946,7 +884,7 @@ const commands = {
     try {
       await member.roles.remove(removable, `Ghosted by ${i.user.tag}`);
       return send(i, card({
-        tag: 'Moderation', title: '👻 User ghosted',
+        tag: 'Moderation', title: 'User ghosted',
         thumb: member.user.displayAvatarURL({ size: 128 }),
         fields: [['User', `${member.user}`], ['Roles removed', code(removable.size)], ['By', `${i.user}`]],
       }));
@@ -954,26 +892,29 @@ const commands = {
   },
 
   async lock(i) {
+    await i.deferReply();
     try {
       await i.channel.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: false });
-      return send(i, card({ tag: 'Moderation', title: '🔒 Channel locked', body: `${i.channel} is now locked.`, fields: [['By', `${i.user}`]] }));
+      return send(i, card({ tag: 'Moderation', title: 'Channel locked', body: `${i.channel} is now locked.`, fields: [['By', `${i.user}`]] }));
     } catch { return fail(i, 'Could not lock this channel.'); }
   },
 
   async unlock(i) {
+    await i.deferReply();
     try {
       await i.channel.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: null });
-      return send(i, card({ tag: 'Moderation', title: '🔓 Channel unlocked', body: `${i.channel} is now unlocked.`, fields: [['By', `${i.user}`]] }));
+      return send(i, card({ tag: 'Moderation', title: 'Channel unlocked', body: `${i.channel} is now unlocked.`, fields: [['By', `${i.user}`]] }));
     } catch { return fail(i, 'Could not unlock this channel.'); }
   },
 
   async slowmode(i) {
+    await i.deferReply();
     const ms = parseDuration(i.options.getString('duration'));
     if (ms === null || ms > 21600000) return fail(i, 'Slowmode must be between 0 and 6 hours. Try `5s`, `2m`, `1h` or `off`.');
     try {
       await i.channel.setRateLimitPerUser(Math.round(ms / 1000));
       return send(i, card({
-        tag: 'Moderation', title: '🐌 Slowmode',
+        tag: 'Moderation', title: 'Slowmode',
         body: ms === 0 ? `Slowmode disabled in ${i.channel}.` : `Set to ${code(fmtDuration(ms))} in ${i.channel}.`,
         fields: [['By', `${i.user}`]],
       }));
@@ -981,6 +922,7 @@ const commands = {
   },
 
   async announce(i) {
+    await i.deferReply({ flags: EPHEMERAL });
     const message = i.options.getString('message');
     const title = i.options.getString('title') ?? 'Announcement';
     const channel = i.options.getChannel('channel') ?? i.channel;
@@ -1007,7 +949,7 @@ const commands = {
       honeypot.save();
       if (warnId) await channel.messages.delete(warnId).catch(() => {});
       return send(i, card({
-        tag: 'Honeypot', title: '🍯 Honeypot disabled',
+        tag: 'Honeypot', title: 'Honeypot disabled',
         fields: [['Channel', `${channel}`], ['Total kicked', code(g.kicks)], ['By', `${i.user}`]],
       }));
     }
@@ -1031,7 +973,7 @@ const commands = {
     g.channels[channel.id] = msg.id;
     honeypot.save();
     return send(i, card({
-      tag: 'Honeypot', title: '🍯 Honeypot enabled',
+      tag: 'Honeypot', title: 'Honeypot enabled',
       body: 'Anyone who sends a message in that channel gets a DM and is kicked (not banned) 1-3 seconds later.\nOwner, Administrator, Manage Server, Kick Members and Manage Messages members are exempt, so test with a normal alt account.',
       fields: [['Channel', `${channel}`], ['Total kicked', code(g.kicks)], ['By', `${i.user}`]],
       buttons: [{ label: 'Jump to warning', url: msg.url }],
@@ -1171,13 +1113,8 @@ Object.assign(commands, watchers.commands);
 function buildHoneypotWarning(kicks) {
   return card({
     tag: 'Honeypot',
-    body: [
-      '# ⚠️ WARNING',
-      'This channel is to catch people that are infected with the **MrBeast Exit Scams / Check my Bi0** and other Exit Scams.',
-      '**If you send a message, you will automatically get kicked.**',
-      "Don't joke around and send a useless message unless you want to get kicked for no reason.",
-      '**This is not a joke.**',
-    ].join('\n\n'),
+    title: 'Do not post in this channel',
+    body: 'This is a trap for spam accounts. **Sending any message here will get you kicked from the server.**\nIf you need help, use another channel or contact a moderator.',
     footer: `Accounts kicked so far: ${kicks}`,
   });
 }
@@ -1201,7 +1138,7 @@ async function honeypotCatch(guild, member, channelId, via, delayMs = 0) {
   try {
     if (delayMs) await sleep(delayMs);
     if (!member.kickable) { console.error(`Honeypot: cannot kick ${member.user.tag} in ${guild.name} (my role must be above theirs).`); return; }
-    await notify(member.user, guild, 'Dont get ratted again.', [['Why', 'You sent a message in the honeypot channel']]);
+    await notify(member.user, guild, 'You were removed from the server', [['Why', 'You sent a message in the honeypot channel']]);
     await member.kick(`Honeypot: ${via} in channel ${channelId}`);
     g.kicks = (g.kicks ?? 0) + 1;
     honeypot.save();
@@ -1241,13 +1178,12 @@ const vfByUser = new Map();   // `${guildId}:${userId}` -> sessionId
 function buildVerifyPanel() {
   return card({
     tag: 'Verification',
-    title: 'Verification Required',
+    title: 'A quick check before you join',
     body: [
-      'Hello! This Server uses verification. Please Verify using the captchas! you have 3 tries.',
-      'If you fail them 3 tries, you will have to wait 2 mins and try again.',
-      'if you succeeded, you can continue on this server! Thanks!',
+      'Press **Verify** and I’ll send a code to your DMs.',
+      'Enter the code to get access. You have 3 attempts; after that, wait 2 minutes to try again.',
     ].join('\n'),
-    rows: [[{ label: 'Verify', emoji: '✅', id: 'vf:go', style: ButtonStyle.Success }]],
+    rows: [[{ label: 'Verify', id: 'vf:go', style: ButtonStyle.Secondary }]],
   });
 }
 
@@ -1287,7 +1223,7 @@ async function vfStart(i) {
         title: `Verify for ${i.guild.name}`,
         image: 'attachment://captcha.png',
         body: `Type the characters in the image (not case sensitive).\nYou have **${VF_TRIES} tries**.`,
-        rows: [[{ label: 'Enter code', emoji: '⌨️', id: `vf:ans:${sid}`, style: ButtonStyle.Primary }]],
+        rows: [[{ label: 'Enter code', id: `vf:ans:${sid}`, style: ButtonStyle.Secondary }]],
         footer: 'This captcha expires in 10 minutes',
       })],
       files: [new AttachmentBuilder(img, { name: 'captcha.png' })],
@@ -1320,15 +1256,16 @@ async function vfSubmit(i, sid) {
   const answer = i.fields.getTextInputValue('code').trim().toUpperCase();
 
   if (answer === s.code) {
+    await i.deferUpdate();
     dropSession(sid);
     try {
       if (!v?.enabled || !guild) throw new Error('disabled');
       const member = await guild.members.fetch(s.userId);
       await member.roles.add(v.roleId, 'Passed captcha verification');
     } catch (e) {
-      return i.update({ components: [card({ tag: 'Verification', title: 'Could not give the role', body: 'You passed, but I could not assign the role. Tell a server admin.' })], flags: V2, attachments: [] });
+      return i.editReply({ components: [card({ tag: 'Verification', title: 'Could not give the role', body: 'You passed, but I could not assign the role. Tell a server admin.' })], flags: V2, attachments: [] });
     }
-    return i.update({ components: [card({ tag: 'Verification', title: '✅ Verified', body: `Thanks! You're a proven person!\nYou can continue in **${guild.name}**.` })], flags: V2, attachments: [] });
+    return i.editReply({ components: [card({ tag: 'Verification', title: 'Verified', body: `You’re verified. You now have access to **${guild.name}**.` })], flags: V2, attachments: [] });
   }
 
   s.tries--;
@@ -1350,7 +1287,6 @@ async function vfSubmit(i, sid) {
 // ============================================================
 
 const shortStatus = (d) => (!d.updateStatus ? 'Outdated' : d.detected ? 'Detected' : 'Online');
-const statusColor = (d) => (!d.updateStatus ? '#ff6b81' : d.detected ? '#ffd24d' : '#3ddc84');
 
 async function buildCompare(nameA, nameB) {
   const load = async (n) => {
@@ -1365,14 +1301,14 @@ async function buildCompare(nameA, nameB) {
   const num = (v) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
   const better = (x, y) => (x === null || y === null || x === y ? null : x > y ? 'a' : 'b');
   const flag = (v) => (v === true ? 1 : v === false ? 0 : null);
-  const yn = (v) => (v === true ? '✅ Yes' : v === false ? '❌ No' : 'N/A');
+  const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : 'N/A');
   const score = (d) => (d.updateStatus ? (d.detected ? 1 : 2) : 0);
-  const trophy = (w, side) => (w === side ? ' 🏆' : '');
+  const trophy = (w, side) => (w === side ? ' · leads' : '');
   const meter = (v) => (v === null ? '`N/A`' : `${bar(v, 100, 10)} ${code(`${v}%`)}`);
 
   const info = [
     ['Status', `${statusOf(A).icon} ${shortStatus(A)}`, `${statusOf(B).icon} ${shortStatus(B)}`, better(score(A), score(B))],
-    ['Detection', A.detected ? '🟡 Detected' : '🟢 Undetected', B.detected ? '🟡 Detected' : '🟢 Undetected', better(A.detected ? 0 : 1, B.detected ? 0 : 1)],
+    ['Detection', A.detected ? 'Detected' : 'Undetected', B.detected ? 'Detected' : 'Undetected', better(A.detected ? 0 : 1, B.detected ? 0 : 1)],
     ['Pricing', A.free ? 'Free' : 'Paid', B.free ? 'Free' : 'Paid', null],
     ['Platform', A.platform ?? 'N/A', B.platform ?? 'N/A', null],
     ['Version', code(A.version ?? 'N/A'), code(B.version ?? 'N/A'), null],
@@ -1394,12 +1330,11 @@ async function buildCompare(nameA, nameB) {
   const wa = all.filter(w => w === 'a').length;
   const wb = all.filter(w => w === 'b').length;
   const verdict = wa === wb
-    ? `🤝 Dead even on the categories that can be compared (${wa} wins each).`
-    : `🏆 **${wa > wb ? na : nb}** leads, winning ${Math.max(wa, wb)} of ${wa + wb} categories.`;
+    ? `Dead even on the categories that can be compared (${wa} wins each).`
+    : `**${wa > wb ? na : nb}** leads, winning ${Math.max(wa, wb)} of ${wa + wb} categories.`;
 
   const buf = await banner.versus({
     nameA: na, nameB: nb, statusA: shortStatus(A), statusB: shortStatus(B),
-    colorA: statusColor(A), colorB: statusColor(B),
   });
   const link = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
   const buttons = [];
@@ -1457,11 +1392,11 @@ function buildScriptCard(sid, s) {
   const total = s.items.length;
   const paid = String(it.scriptType ?? '').toLowerCase() === 'paid';
   const tags = [
-    it.verified ? '✅ Verified' : null,
-    it.key ? '🔑 Key system' : '🔓 No key',
-    paid ? '💸 Paid' : '🆓 Free',
-    it.isUniversal ? '🌍 Universal' : null,
-    it.isPatched ? '⚠️ Patched' : null,
+    it.verified ? 'Verified' : null,
+    it.key ? 'Key system' : 'No key',
+    paid ? 'Paid' : 'Free',
+    it.isUniversal ? 'Universal' : null,
+    it.isPatched ? 'Patched' : null,
   ].filter(Boolean).join('  ·  ');
   const updated = Date.parse(it.updatedAt ?? it.createdAt ?? '');
   const preview = it.script
@@ -1482,14 +1417,14 @@ function buildScriptCard(sid, s) {
     ],
     rows: [
       [
-        { label: 'First', emoji: '⏮️', id: id('f'), disabled: s.i === 0 },
-        { label: 'Prev', emoji: '◀️', id: id('p'), disabled: s.i === 0 },
+        { label: 'First', id: id('f'), disabled: s.i === 0 },
+        { label: 'Prev', id: id('p'), disabled: s.i === 0 },
         { label: `${s.i + 1} / ${total}`, id: 'noop', disabled: true },
-        { label: 'Next', emoji: '▶️', id: id('n'), disabled: s.i >= last },
-        { label: 'Last', emoji: '⏭️', id: id('l'), disabled: s.i >= last },
+        { label: 'Next', id: id('n'), disabled: s.i >= last },
+        { label: 'Last', id: id('l'), disabled: s.i >= last },
       ],
       [
-        { label: 'Copy script', emoji: '📋', id: id('c'), style: ButtonStyle.Success },
+        { label: 'Copy script', id: id('c'), style: ButtonStyle.Secondary },
         { label: 'View on ScriptBlox', url: `${SB}/script/${encodeURIComponent(it.slug)}` },
       ],
     ],
@@ -1536,13 +1471,12 @@ async function sendWelcome(channel, guild, user, { ping = true } = {}) {
   const avatar = user.displayAvatarURL({ size: 256, extension: 'png' });
   const buf = await banner.welcome({ userName: name, serverName: guild.name, avatarUrl: avatar, count: guild.memberCount });
   const c = card({
-    tag: 'Welcome',
-    title: clip(`Welcome to ${guild.name}, ${name}`, 150),
-    body: `Hey ${user}, glad you're here. You are member **#${guild.memberCount}**.`,
     image: buf ? 'attachment://welcome.png' : undefined,
     thumb: buf ? undefined : avatar,
-    fields: [['Account created', `${ts(user.createdTimestamp, 'D')} (${ts(user.createdTimestamp)})`]],
-    footer: `ID: ${user.id}`,
+    title: buf ? undefined : `Welcome, ${clip(name, 80)}`,
+    blocks: [`Hey ${user}, glad you’re here.`],
+    fields: [['Account created', ts(user.createdTimestamp, 'D')]],
+    footer: buf ? undefined : `Member #${guild.memberCount} · ${guild.name}`,
   });
   return channel.send({
     components: [c],
@@ -1585,8 +1519,13 @@ async function onButton(i) {
         return endPoll(p.id, { by: i.user.username, channel: i.channel });
       }
       if (p.ended) return fail(i, 'This poll is closed.');
-      if (p.endsAt && p.endsAt <= Date.now()) { endPoll(p.id); return fail(i, 'This poll just ended.'); }
+      if (p.endsAt && p.endsAt <= Date.now()) {
+        await i.deferReply({ flags: EPHEMERAL });
+        await endPoll(p.id);
+        return fail(i, 'This poll just ended.');
+      }
       const idx = Number(a[2]);
+      if (a[0] !== 'v' || !Number.isInteger(idx) || idx < 0 || idx >= p.options.length) return fail(i, 'That poll option is no longer available.');
       if (p.votes[i.user.id] === idx) delete p.votes[i.user.id];
       else p.votes[i.user.id] = idx;
       polls.save();

@@ -7,10 +7,10 @@ const POLL_MS = 60 * 1000;
 const RDD = 'https://rdd.weao.xyz/';
 
 const PLATFORMS = {
-  Windows: { label: 'Windows', emoji: '🖥️', desktop: true,  binary: 'WindowsPlayer', opt: 'windows' },
-  Mac:     { label: 'macOS',   emoji: '🍎', desktop: true,  binary: 'MacPlayer',     opt: 'macos' },
-  iOS:     { label: 'iOS',     emoji: '📱', desktop: false, opt: 'ios' },
-  Android: { label: 'Android', emoji: '🤖', desktop: false, opt: 'android' },
+  Windows: { label: 'Windows', desktop: true,  binary: 'WindowsPlayer', opt: 'windows' },
+  Mac:     { label: 'macOS',   desktop: true,  binary: 'MacPlayer',     opt: 'macos' },
+  iOS:     { label: 'iOS',     desktop: false, opt: 'ios' },
+  Android: { label: 'Android', desktop: false, opt: 'android' },
 };
 const PKEYS = Object.keys(PLATFORMS);
 const DESKTOP = PKEYS.filter(p => PLATFORMS[p].desktop);
@@ -239,9 +239,9 @@ module.exports = function createWatchers(ctx) {
       future: `New future build for ${meta.label}`,
     };
     const lines = {
-      live: 'A new build just went live. Update your tools and executors if they break.',
-      rollback: 'Roblox reverted to an older build. Anything that worked before this update should work again.',
-      future: 'A build was spotted that has not been released yet. It is the next one in line.',
+      live: 'A new build is now live.',
+      rollback: 'Roblox reverted to an earlier build. The current and previous versions are listed below.',
+      future: 'An unreleased build appeared in the version feed. Its release date is not confirmed.',
     };
 
     const fields = [
@@ -255,18 +255,18 @@ module.exports = function createWatchers(ctx) {
     const blocks = [];
     if (kind !== 'future' && meta.desktop) {
       const extra = [];
-      if (ev.future) extra.push(`🧪 **Next up:** ${code(ev.future.version)}`);
-      if (ev.past && kind !== 'rollback') extra.push(`⏪ **Last build:** ${code(ev.past.version)}`);
+      if (ev.future) extra.push(`**Next up:** ${code(ev.future.version)}`);
+      if (ev.past && kind !== 'rollback') extra.push(`**Last build:** ${code(ev.past.version)}`);
       if (extra.length) blocks.push(extra.join('\n'));
     }
-    if (kind === 'future' && ev.live) blocks.push(`📍 **Live right now:** ${code(ev.live.version)}`);
+    if (kind === 'future' && ev.live) blocks.push(`**Live right now:** ${code(ev.live.version)}`);
 
     const buttons = [];
     if (meta.desktop) {
-      buttons.push({ label: kind === 'future' ? 'Download future build' : 'Download this build', emoji: '⬇️', url: downloadUrl(p, now.version, kind === 'future' ? 'LIVE' : 'LIVE') });
-      if (ev.previous && kind !== 'future') buttons.push({ label: 'Download previous', emoji: '⏪', url: downloadUrl(p, ev.previous.version) });
+      buttons.push({ label: kind === 'future' ? 'Download future build' : 'Download this build', url: downloadUrl(p, now.version, kind === 'future' ? 'LIVE' : 'LIVE') });
+      if (ev.previous && kind !== 'future') buttons.push({ label: 'Download previous', url: downloadUrl(p, ev.previous.version) });
     } else {
-      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', emoji: '⬇️', url: downloadUrl(p, now.version) });
+      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', url: downloadUrl(p, now.version) });
     }
     buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
 
@@ -290,20 +290,20 @@ module.exports = function createWatchers(ctx) {
     const fut = snap.future?.[p];
     const past = snap.past?.[p];
     const line = (icon, name, e) => (e
-      ? `${icon} **${name}**\n${code(e.version)}${e.build && e.build !== e.version ? `  ·  build ${code(e.build)}` : ''}\n-# ${when(e)}`
-      : `${icon} **${name}**\n-# Not available`);
-    const blocks = [line('🟢', 'Live', cur)];
+      ? `**${name}**\n${code(e.version)}${e.build && e.build !== e.version ? `  ·  build ${code(e.build)}` : ''}\n-# ${when(e)}`
+      : `**${name}**\n-# Not available`);
+    const blocks = [line('', 'Live', cur)];
     if (meta.desktop) {
-      blocks.push(line('🧪', 'Future', fut));
-      blocks.push(line('⏪', 'Past', past));
+      blocks.push(line('', 'Future', fut));
+      blocks.push(line('', 'Past', past));
     }
     const buttons = [];
     if (meta.desktop) {
-      if (cur) buttons.push({ label: 'Live', emoji: '⬇️', url: downloadUrl(p, cur.version) });
-      if (fut) buttons.push({ label: 'Future', emoji: '🧪', url: downloadUrl(p, fut.version) });
-      if (past) buttons.push({ label: 'Past', emoji: '⏪', url: downloadUrl(p, past.version) });
+      if (cur) buttons.push({ label: 'Live', url: downloadUrl(p, cur.version) });
+      if (fut) buttons.push({ label: 'Future', url: downloadUrl(p, fut.version) });
+      if (past) buttons.push({ label: 'Past', url: downloadUrl(p, past.version) });
     } else {
-      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', emoji: '⬇️', url: downloadUrl(p, cur?.version) });
+      buttons.push({ label: p === 'Android' ? 'Google Play' : 'App Store', url: downloadUrl(p, cur?.version) });
     }
     buttons.push({ label: 'WEAO', url: 'https://weao.xyz' });
 
@@ -314,7 +314,7 @@ module.exports = function createWatchers(ctx) {
       buf,
       card: card({
         tag: 'Roblox update', title: `Tracking Roblox on ${meta.label}`,
-        body: `This channel now gets a message whenever Roblox updates on ${meta.label}${meta.desktop ? ', when a future build appears or when Roblox rolls back' : ''}. Here is where things stand.`,
+        body: `Updates for ${meta.label}${meta.desktop ? ', future builds and rollbacks' : ''} will be posted here.`,
         image: buf ? 'attachment://update.png' : undefined,
         blocks, buttons, footer: 'Powered by WEAO · checked every minute',
       }),
@@ -326,15 +326,15 @@ module.exports = function createWatchers(ctx) {
   // ------------------------------------------------------------
 
   function exploitStatus(e) {
-    if (!e.updateStatus) return { icon: '', label: 'Outdated', color: '#ff6b81' };
-    if (e.detected) return { icon: '', label: 'Updated, but detected', color: '#ffd24d' };
-    return { icon: '', label: 'Online and undetected', color: '#3ddc84' };
+    if (!e.updateStatus) return { label: 'Outdated' };
+    if (e.detected) return { label: 'Updated, but detected' };
+    return { label: 'Online and undetected' };
   }
 
   async function exploitCard(e, prev, changelogText) {
     const st = exploitStatus(e);
     const meter = (v) => (v !== null && v !== undefined ? `${bar(Number(v), 100, 10)} ${code(`${v}%`)}` : null);
-    const yn = (v) => (v === true ? '✅' : v === false ? '❌' : null);
+    const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : null);
     const fields = [
       ['New version', e.version ? code(e.version) : 'N/A'],
       ...(prev?.version && prev.version !== e.version ? [['Previous', code(prev.version)]] : []),
@@ -361,9 +361,9 @@ module.exports = function createWatchers(ctx) {
       kind: 'exploit', name: e.title, version: e.version ? (/^v/i.test(e.version) ? e.version : `v${e.version}`) : null,
       sub: `EXECUTOR  /  ${String(e.platform ?? 'UNKNOWN').toUpperCase()}`,
       chips: [
-        { text: st.label.split(',')[0], color: st.color },
-        { text: e.detected ? 'Detected' : 'Undetected', color: e.detected ? '#ffd24d' : '#3ddc84' },
-        { text: e.free ? 'Free' : 'Paid', color: '#4da3ff' },
+        { text: st.label.split(',')[0] },
+        { text: e.detected ? 'Detected' : 'Undetected' },
+        { text: e.free ? 'Free' : 'Paid' },
       ],
     });
     return {
@@ -379,16 +379,16 @@ module.exports = function createWatchers(ctx) {
 
   async function statusCard(changes) {
     const groups = [
-      ['Went outdated', changes.outdated, '#ff6b81'],
-      ['Back online', changes.online, '#3ddc84'],
-      ['Now detected', changes.detected, '#ffd24d'],
-      ['No longer detected', changes.undetected, '#4da3ff'],
+      ['Went outdated', changes.outdated],
+      ['Back online', changes.online],
+      ['Now detected', changes.detected],
+      ['No longer detected', changes.undetected],
     ].filter(([, l]) => l.length);
     const total = groups.reduce((n, [, l]) => n + l.length, 0);
     const buf = await banner.exploit({
       kind: 'status', name: 'Status changes', version: `${total} executor${total === 1 ? '' : 's'}`,
       sub: 'WEAO STATUS TRACKER',
-      chips: groups.slice(0, 3).map(([h, l, c]) => ({ text: `${l.length} ${h.toLowerCase()}`, color: c })),
+      chips: groups.slice(0, 3).map(([h, l]) => ({ text: `${l.length} ${h.toLowerCase()}` })),
     });
     return {
       buf,
@@ -405,20 +405,20 @@ module.exports = function createWatchers(ctx) {
 
   async function exploitOverviewCard(list) {
     const groups = [
-      ['Online and undetected', list.filter(e => e.updateStatus && !e.detected), 'online', '#3ddc84'],
-      ['Updated, but detected', list.filter(e => e.updateStatus && e.detected), 'detected', '#ffd24d'],
-      ['Outdated', list.filter(e => !e.updateStatus), 'outdated', '#ff6b81'],
+      ['Online and undetected', list.filter(e => e.updateStatus && !e.detected), 'online'],
+      ['Updated, but detected', list.filter(e => e.updateStatus && e.detected), 'detected'],
+      ['Outdated', list.filter(e => !e.updateStatus), 'outdated'],
     ].filter(([, l]) => l.length);
     const buf = await banner.exploit({
       kind: 'tracking', name: 'Exploit tracker', version: `${list.length} executors`,
       sub: 'TRACKING ENABLED',
-      chips: groups.map(([, l, tag, color]) => ({ text: `${l.length} ${tag}`, color })),
+      chips: groups.map(([, l, tag]) => ({ text: `${l.length} ${tag}` })),
     });
     return {
       buf,
       card: card({
         tag: 'Exploit update', title: 'Tracking exploit updates',
-        body: 'This channel now gets a message whenever an executor ships an update, with its changelog. Here is the current state.',
+        body: 'Updates and changelogs will be posted here. Here’s the current status.',
         image: buf ? 'attachment://update.png' : undefined,
         blocks: groups.map(([h, l]) => `**${h}** (${l.length})\n${clip(l.map(e => e.title).join(', '), 800)}`),
         buttons: [{ label: 'WEAO', url: 'https://weao.xyz' }],
@@ -695,8 +695,9 @@ module.exports = function createWatchers(ctx) {
     if (running || Date.now() < health.backoffUntil) return;
     running = true;
     try {
+      health.lastError = null;
       for (const job of [checkVersions, checkExploits, processQueue]) {
-        try { await job(); health.lastOk = Date.now(); health.lastError = null; }
+        try { await job(); health.lastOk = Date.now(); }
         catch (e) {
           if (e.code === 429) {
             health.backoffUntil = Date.now() + (e.retryAfter ?? 120) * 1000;
@@ -751,11 +752,11 @@ module.exports = function createWatchers(ctx) {
       }
 
       if (!picks.length) {
-        const lines = PKEYS.map(p => [`${PLATFORMS[p].emoji} ${PLATFORMS[p].label}`, cfg.roblox[p] ? `<#${cfg.roblox[p]}>` : '`not set`']);
+        const lines = PKEYS.map(p => [`${PLATFORMS[p].label}`, cfg.roblox[p] ? `<#${cfg.roblox[p]}>` : '`not set`']);
         return send(i, card({
           tag: 'Setup', title: 'Roblox update channels',
           body: 'Pick a channel per platform to get a message whenever Roblox updates there.',
-          fields: [...lines, ['Watcher', health.lastError ? `⚠️ ${health.lastError}` : health.lastOk ? `✅ last check ${ts(health.lastOk)}` : '⏳ waiting for first check']],
+          fields: [...lines, ['Watcher', health.lastError ? `${health.lastError}` : health.lastOk ? `last check ${ts(health.lastOk)}` : 'waiting for first check']],
           footer: 'Example: /roblox-channel windows:#roblox-updates ios:#mobile-updates',
         }), { ephemeral: true });
       }
@@ -768,18 +769,18 @@ module.exports = function createWatchers(ctx) {
       const results = [];
       for (const [p, channel] of picks) {
         const label = PLATFORMS[p].label;
-        if (!channel.isTextBased() || channel.isVoiceBased?.()) { results.push(`❌ **${label}**: ${channel} is not a text channel.`); continue; }
+        if (!channel.isTextBased() || channel.isVoiceBased?.()) { results.push(`Failed: **${label}**: ${channel} is not a text channel.`); continue; }
         const missing = await missingPerms(i, channel);
-        if (missing.length) { results.push(`❌ **${label}**: I'm missing **${missing.join(', ')}** in ${channel}.`); continue; }
-        if (!snap.current[p]) { results.push(`❌ **${label}**: WEAO returned no version for this platform right now.`); continue; }
+        if (missing.length) { results.push(`Failed: **${label}**: I'm missing **${missing.join(', ')}** in ${channel}.`); continue; }
+        if (!snap.current[p]) { results.push(`Failed: **${label}**: WEAO returned no version for this platform right now.`); continue; }
         try {
           const rendered = await overviewCard(p, snap);
           await postTo(channel.id, rendered.card, rendered.buf, 'update.png');
           cfg.roblox[p] = channel.id;
-          results.push(`✅ **${label}**: overview sent to ${channel}.`);
+          results.push(`OK: **${label}**: overview sent to ${channel}.`);
         } catch (e) {
           console.error('Setup post failed:', e.message);
-          results.push(`❌ **${label}**: could not post in ${channel} (${e.message}).`);
+          results.push(`Failed: **${label}**: could not post in ${channel} (${e.message}).`);
         }
       }
       config.save();
@@ -797,7 +798,7 @@ module.exports = function createWatchers(ctx) {
       }
       state.save();
 
-      const ok = results.filter(r => r.startsWith('✅')).length;
+      const ok = results.filter(r => r.startsWith('OK:')).length;
       return send(i, card({
         tag: 'Setup', title: ok === results.length ? 'Roblox updates are live' : ok ? 'Partly set up' : 'Setup failed',
         body: results.join('\n'),
@@ -833,7 +834,7 @@ module.exports = function createWatchers(ctx) {
           fields: [
             ['Channel', cfg.exploits ? `<#${cfg.exploits}>` : '`not set`'],
             ['Ping role', cfg.exploitsRole ? `<@&${cfg.exploitsRole}>` : '`none`'],
-            ['Watcher', health.lastError ? `⚠️ ${health.lastError}` : health.lastOk ? `✅ last check ${ts(health.lastOk)}` : '⏳ waiting for first check'],
+            ['Watcher', health.lastError ? `${health.lastError}` : health.lastOk ? `last check ${ts(health.lastOk)}` : 'waiting for first check'],
           ],
           footer: 'Example: /exp-update channel:#exploit-updates role:@Exploit Update',
         }), { ephemeral: true });
@@ -853,7 +854,7 @@ module.exports = function createWatchers(ctx) {
       if (role && !role.mentionable) {
         const me = await i.guild.members.fetchMe();
         if (!channel.permissionsFor(me)?.has(PermissionFlagsBits.MentionEveryone)) {
-          pingWarning = `\n⚠️ ${role} is not mentionable and I lack **Mention Everyone**, so the ping will not work. Make the role mentionable or give me that permission.`;
+          pingWarning = `\n${role} is not mentionable and I lack **Mention Everyone**, so the ping will not work. Make the role mentionable or give me that permission.`;
         }
       }
       try {
@@ -869,7 +870,7 @@ module.exports = function createWatchers(ctx) {
       if (!state.data.exploits) seedExploits(list);
       return send(i, card({
         tag: 'Setup', title: 'Exploit updates are live',
-        body: `✅ Overview sent to ${channel}. Tracking ${list.length} executors.${roleId ? `\n🔔 Updates will ping <@&${roleId}>.` : ''}${pingWarning}`,
+        body: `Overview sent to ${channel}. Tracking ${list.length} executors.${roleId ? `\nUpdates will ping <@&${roleId}>.` : ''}${pingWarning}`,
         footer: 'Every executor update arrives with its changelog',
       }));
     },
@@ -890,7 +891,7 @@ module.exports = function createWatchers(ctx) {
         const picked = pickEntries(j.changelogs, match?.version, count);
         const shown = j.displayName ?? title;
         const buttons = [{ label: 'WEAO', url: 'https://weao.xyz' }];
-        if (match?.website) buttons.unshift({ label: 'Website', emoji: '🌐', url: match.website });
+        if (match?.website) buttons.unshift({ label: 'Website', url: match.website });
         if (!picked.length) {
           return send(i, card({
             tag: 'Changelog', title: shown,
@@ -901,7 +902,7 @@ module.exports = function createWatchers(ctx) {
         }
         return send(i, card({
           tag: 'Changelog', title: `${shown} changelog`,
-          body: match ? `${exploitStatus(match).icon} ${exploitStatus(match).label}${match.version ? `  ·  ${code(match.version)}` : ''}` : undefined,
+          body: match ? `${exploitStatus(match).label}${match.version ? `  ·  ${code(match.version)}` : ''}` : undefined,
           blocks: picked.map(en => `${en.version ? `**${en.version}**` : '**Update**'}${en.at ? `  ${ts(en.at)}` : ''}\n\`\`\`\n${clip(en.text.replace(/`/g, "'"), 900)}\n\`\`\``),
           buttons,
           footer: `${j.count ?? j.changelogs.length} entr${(j.count ?? j.changelogs.length) === 1 ? 'y' : 'ies'}${j.trackerId ? ` · tracker ${j.trackerId}` : ''}`,
