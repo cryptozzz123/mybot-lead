@@ -238,6 +238,21 @@ const commands = [
     .addStringOption(o => o.setName('title').setDescription('Custom heading').setRequired(false).setMaxLength(100))
     .addChannelOption(o => o.setName('channel').setDescription('Channel to send to').addChannelTypes(...TEXT_CHANNELS).setRequired(false)),
 
+  new SlashCommandBuilder()
+    .setName('supported-list')
+    .setDescription('Post the supported executor directory in a channel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addChannelOption(o => o.setName('channel').setDescription('Where to post the supported list').addChannelTypes(...TEXT_CHANNELS).setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('update-log')
+    .setDescription('Publish a script update in this channel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addStringOption(o => o.setName('version').setDescription('Release version, e.g. 2.4.0').setRequired(true).setMaxLength(40))
+    .addStringOption(o => o.setName('game').setDescription('Game whose script was updated').setRequired(true).setMaxLength(100))
+    .addStringOption(o => o.setName('changelogs').setDescription('What changed — separate entries with | or new lines').setRequired(true).setMaxLength(1800))
+    .addStringOption(o => o.setName('fixes').setDescription('Bug fixes — separate entries with | or new lines').setRequired(false).setMaxLength(1000)),
+
   // ----- Animals -----
   new SlashCommandBuilder().setName('cat').setDescription('Shows a random cat image'),
   new SlashCommandBuilder().setName('dog').setDescription('Shows a random dog image'),

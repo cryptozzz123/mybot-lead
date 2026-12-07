@@ -1,7 +1,16 @@
 MYBOT — UI REWORK
 
 The working bot in C:\Users\LENOVO\Documents\mybot has been updated.
-All 37 slash commands, options, choices and default permissions are preserved.
+All 37 original slash commands, options, choices and default permissions are preserved.
+Two publishing commands have been added, bringing the total to 39.
+
+New publishing commands
+/supported-list channel:#supported
+Posts all 10 supplied executor links, including the Lucid and Lynx notes.
+/update-log version:2.4.0 game:Example changelogs:New menu | Faster loading fixes:Fixed saving
+Posts in the current channel. Fixes are optional. Separate entries with |, actual
+new lines, or literal \n. Each section supports up to 25 entries. Both commands
+require Manage Messages and return a private confirmation with a link to the post.
 
 What changed
 - Monochrome welcome, update, comparison and captcha graphics.
@@ -34,7 +43,9 @@ npm run check
 npm test
 Tests run offline with isolated storage and mocked Discord/API interactions.
 No bot login, command registration or server posts were made during validation.
-The command schema is checked against the original 37-command snapshot.
+The original command schemas are checked against the 37-command snapshot.
+All 39 handlers are checked against registration, including the new commands.
+20 offline tests pass, including publishing permissions, links and optional fixes.
 The PNG tests inspect every pixel for grayscale, including avatar rendering.
 The preview image is a local layout approximation; Discord renders the final UI.
 Discord-provided mentions, user-supplied images, avatars in native thumbnails,

@@ -322,10 +322,12 @@ const HELP = {
     ['/changelog', 'Read the changelog of any executor'],
     ['/compare', 'Two executors side by side: status, sUNC, UNC, price, platform'],
     ['/script-search', 'Search ScriptBlox, flip through results and copy scripts'],
+    ['/supported-list', 'Post supported executors and their websites in a channel'],
   ]],
   community: ['Community', [
     ['/poll', 'Timed poll with vote buttons and auto results'], ['/giveaway', 'Giveaway with an Enter button'],
     ['/welcomer', 'Welcome new members with a card and image'],
+    ['/update-log', 'Publish a script release with changes and optional fixes'],
     ['/cat', 'Random cat'], ['/dog', 'Random dog'], ['/rat', 'Random rat'],
   ]],
   moderation: ['Moderation', [
@@ -1105,6 +1107,7 @@ const watchers = require('./watchers')({
   V2, EPHEMERAL, NO_PINGS, UA, PermissionFlagsBits, ButtonStyle, AttachmentBuilder, TextDisplayBuilder,
 });
 Object.assign(commands, watchers.commands);
+Object.assign(commands, require('./publishing').createPublishingCommands({ send, fail, V2, EPHEMERAL, NO_PINGS }));
 
 // ============================================================
 //  Honeypot
