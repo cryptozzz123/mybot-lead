@@ -1,0 +1,813 @@
+[
+  {
+    "options": [],
+    "name": "help",
+    "description": "Browse every command by category",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "ping",
+    "description": "Check bot latency",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "server",
+    "description": "Shows server info",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "target",
+        "description": "User to look up",
+        "required": false,
+        "type": 6
+      }
+    ],
+    "name": "userinfo",
+    "description": "Shows info about a user",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User",
+        "required": false,
+        "type": 6
+      }
+    ],
+    "name": "avatar",
+    "description": "Get a user avatar",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "botinfo",
+    "description": "Shows info about the bot",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "uptime",
+    "description": "Shows how long the bot has been running",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "status",
+    "description": "Find the status channel for every script",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "roblox-version",
+    "description": "Shows current Roblox version hash via WEAO",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "choices": [
+          {
+            "name": "Velocity",
+            "value": "Velocity"
+          },
+          {
+            "name": "Madium",
+            "value": "Madium"
+          },
+          {
+            "name": "Volt",
+            "value": "Volt"
+          },
+          {
+            "name": "Potassium",
+            "value": "Potassium"
+          },
+          {
+            "name": "Real",
+            "value": "Real"
+          },
+          {
+            "name": "Synapse Z",
+            "value": "Synapse Z"
+          },
+          {
+            "name": "SirHurt",
+            "value": "SirHurt"
+          },
+          {
+            "name": "Opiumware",
+            "value": "Opiumware"
+          },
+          {
+            "name": "MacSploit",
+            "value": "MacSploit"
+          },
+          {
+            "name": "Lynx",
+            "value": "Lynx"
+          },
+          {
+            "name": "Solara",
+            "value": "Solara"
+          },
+          {
+            "name": "Xeno",
+            "value": "Xeno"
+          },
+          {
+            "name": "Delta",
+            "value": "Delta"
+          },
+          {
+            "name": "Codex",
+            "value": "Codex"
+          },
+          {
+            "name": "Vega X",
+            "value": "Vega X"
+          },
+          {
+            "name": "Wave",
+            "value": "Wave"
+          },
+          {
+            "name": "Volcano",
+            "value": "Volcano"
+          },
+          {
+            "name": "Isaeva",
+            "value": "Isaeva"
+          },
+          {
+            "name": "Lucid",
+            "value": "Lucid"
+          },
+          {
+            "name": "Athena",
+            "value": "Athena"
+          }
+        ],
+        "name": "exploit",
+        "description": "Select an exploit",
+        "required": true
+      }
+    ],
+    "name": "check",
+    "description": "Check exploit status via WEAO API",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "choices": [
+          {
+            "name": "All",
+            "value": "all"
+          },
+          {
+            "name": "Windows",
+            "value": "Windows"
+          },
+          {
+            "name": "Android",
+            "value": "Android"
+          },
+          {
+            "name": "iOS",
+            "value": "iOS"
+          },
+          {
+            "name": "macOS",
+            "value": "macOS"
+          }
+        ],
+        "name": "platform",
+        "description": "Filter by platform",
+        "required": false
+      }
+    ],
+    "name": "exploits",
+    "description": "Status overview of every tracked exploit",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "windows",
+        "description": "Channel for Windows updates",
+        "required": false,
+        "type": 7
+      },
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "macos",
+        "description": "Channel for macOS updates",
+        "required": false,
+        "type": 7
+      },
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "ios",
+        "description": "Channel for iOS updates",
+        "required": false,
+        "type": 7
+      },
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "android",
+        "description": "Channel for Android updates",
+        "required": false,
+        "type": 7
+      },
+      {
+        "name": "off",
+        "description": "Turn off the platforms you picked (or all of them if you pick none)",
+        "required": false,
+        "type": 5
+      }
+    ],
+    "name": "roblox-channel",
+    "description": "Auto-post Roblox updates, future builds and rollbacks per platform",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel for exploit updates",
+        "required": false,
+        "type": 7
+      },
+      {
+        "name": "role",
+        "description": "Role to ping on exploit updates",
+        "required": false,
+        "type": 8
+      },
+      {
+        "name": "off",
+        "description": "Turn exploit updates off",
+        "required": false,
+        "type": 5
+      }
+    ],
+    "name": "exp-update",
+    "description": "Auto-post executor updates with changelogs",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "autocomplete": true,
+        "type": 3,
+        "name": "exploit",
+        "description": "Executor name",
+        "required": true
+      },
+      {
+        "max_value": 5,
+        "min_value": 1,
+        "type": 4,
+        "name": "count",
+        "description": "How many entries to show (1-5)",
+        "required": false
+      }
+    ],
+    "name": "changelog",
+    "description": "Read the changelog of any executor",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "autocomplete": true,
+        "type": 3,
+        "name": "exploit1",
+        "description": "First executor",
+        "required": true
+      },
+      {
+        "autocomplete": true,
+        "type": 3,
+        "name": "exploit2",
+        "description": "Second executor",
+        "required": true
+      }
+    ],
+    "name": "compare",
+    "description": "Compare two executors side by side",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "name": "game",
+        "description": "Game or script name, e.g. Hide and Seek Extreme",
+        "required": true,
+        "max_length": 100
+      },
+      {
+        "type": 3,
+        "choices": [
+          {
+            "name": "Recently updated",
+            "value": "updatedAt"
+          },
+          {
+            "name": "Most viewed",
+            "value": "views"
+          },
+          {
+            "name": "Newest",
+            "value": "createdAt"
+          },
+          {
+            "name": "Most liked",
+            "value": "likeCount"
+          }
+        ],
+        "name": "sort",
+        "description": "Sort order",
+        "required": false
+      },
+      {
+        "name": "no_key",
+        "description": "Only scripts without a key system",
+        "required": false,
+        "type": 5
+      },
+      {
+        "name": "verified",
+        "description": "Only verified scripts",
+        "required": false,
+        "type": 5
+      }
+    ],
+    "name": "script-search",
+    "description": "Search ScriptBlox for scripts and flip through the results",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "name": "duration",
+        "description": "How long it runs, e.g. 30m, 2h, 1d",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "question",
+        "description": "Poll question",
+        "required": true,
+        "max_length": 200
+      },
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel to post the poll in (default: this one)",
+        "required": false,
+        "type": 7
+      },
+      {
+        "type": 3,
+        "name": "option1",
+        "description": "First option",
+        "required": false,
+        "max_length": 80
+      },
+      {
+        "type": 3,
+        "name": "option2",
+        "description": "Second option",
+        "required": false,
+        "max_length": 80
+      },
+      {
+        "type": 3,
+        "name": "option3",
+        "description": "Third option",
+        "required": false,
+        "max_length": 80
+      },
+      {
+        "type": 3,
+        "name": "option4",
+        "description": "Fourth option",
+        "required": false,
+        "max_length": 80
+      },
+      {
+        "type": 3,
+        "name": "option5",
+        "description": "Fifth option",
+        "required": false,
+        "max_length": 80
+      }
+    ],
+    "name": "poll",
+    "description": "Create a timed poll with vote buttons",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel to host the giveaway",
+        "required": true,
+        "type": 7
+      },
+      {
+        "type": 3,
+        "name": "prize",
+        "description": "What are you giving away?",
+        "required": true,
+        "max_length": 200
+      },
+      {
+        "type": 3,
+        "name": "duration",
+        "description": "How long it runs, e.g. 30m, 2h, 1d",
+        "required": true
+      },
+      {
+        "max_value": 20,
+        "min_value": 1,
+        "type": 4,
+        "name": "winners",
+        "description": "Number of winners",
+        "required": false
+      }
+    ],
+    "name": "giveaway",
+    "description": "Start a giveaway with an Enter button",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to warn",
+        "required": true,
+        "type": 6
+      },
+      {
+        "type": 3,
+        "name": "reason",
+        "description": "Reason",
+        "required": true,
+        "max_length": 500
+      }
+    ],
+    "name": "warn",
+    "description": "Warn a user",
+    "default_member_permissions": "1099511627776",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to check",
+        "required": true,
+        "type": 6
+      }
+    ],
+    "name": "warnings",
+    "description": "View warnings for a user",
+    "default_member_permissions": "1099511627776",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to clear",
+        "required": true,
+        "type": 6
+      }
+    ],
+    "name": "clearwarnings",
+    "description": "Clear all warnings for a user",
+    "default_member_permissions": "1099511627776",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "max_value": 100,
+        "min_value": 1,
+        "type": 4,
+        "name": "amount",
+        "description": "Number of messages (1-100)",
+        "required": true
+      },
+      {
+        "name": "user",
+        "description": "Only delete messages from this user",
+        "required": false,
+        "type": 6
+      }
+    ],
+    "name": "purge",
+    "description": "Bulk delete messages",
+    "default_member_permissions": "8192",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to ban",
+        "required": true,
+        "type": 6
+      },
+      {
+        "type": 3,
+        "name": "reason",
+        "description": "Reason",
+        "required": false,
+        "max_length": 500
+      },
+      {
+        "max_value": 7,
+        "min_value": 0,
+        "type": 4,
+        "name": "delete_days",
+        "description": "Days of their messages to delete (0-7)",
+        "required": false
+      }
+    ],
+    "name": "ban",
+    "description": "Ban a user",
+    "default_member_permissions": "4",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "name": "userid",
+        "description": "User ID to unban",
+        "required": true
+      }
+    ],
+    "name": "unban",
+    "description": "Unban a user by ID",
+    "default_member_permissions": "4",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to kick",
+        "required": true,
+        "type": 6
+      },
+      {
+        "type": 3,
+        "name": "reason",
+        "description": "Reason",
+        "required": false,
+        "max_length": 500
+      }
+    ],
+    "name": "kick",
+    "description": "Kick a user",
+    "default_member_permissions": "2",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to timeout",
+        "required": true,
+        "type": 6
+      },
+      {
+        "type": 3,
+        "name": "duration",
+        "description": "e.g. 10m, 2h, 1d (max 28d)",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "reason",
+        "description": "Reason",
+        "required": false,
+        "max_length": 500
+      }
+    ],
+    "name": "timeout",
+    "description": "Timeout a user",
+    "default_member_permissions": "1099511627776",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "name": "user",
+        "description": "User to ghost",
+        "required": true,
+        "type": 6
+      }
+    ],
+    "name": "ghost",
+    "description": "Remove all roles from a user",
+    "default_member_permissions": "268435456",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "The honeypot channel",
+        "required": true,
+        "type": 7
+      },
+      {
+        "name": "working",
+        "description": "true = honeypot active, false = stop it",
+        "required": true,
+        "type": 5
+      }
+    ],
+    "name": "honeypot",
+    "description": "Trap channel: anyone who sends a message in it gets kicked",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel for welcome messages",
+        "required": false,
+        "type": 7
+      },
+      {
+        "name": "off",
+        "description": "Turn the welcomer off",
+        "required": false,
+        "type": 5
+      }
+    ],
+    "name": "welcomer",
+    "description": "Welcome new members with a card and a welcome image",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel where the Verify button gets posted",
+        "required": true,
+        "type": 7
+      },
+      {
+        "name": "role",
+        "description": "Role given after passing the captcha",
+        "required": true,
+        "type": 8
+      },
+      {
+        "name": "pause",
+        "description": "true = verification works, false = disable it",
+        "required": true,
+        "type": 5
+      }
+    ],
+    "name": "verification",
+    "description": "Captcha verification: members verify in DMs and get a role",
+    "default_member_permissions": "32",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "lock",
+    "description": "Lock current channel",
+    "default_member_permissions": "16",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "unlock",
+    "description": "Unlock current channel",
+    "default_member_permissions": "16",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "name": "duration",
+        "description": "e.g. 5s, 2m, 1h, or off (max 6h)",
+        "required": true
+      }
+    ],
+    "name": "slowmode",
+    "description": "Set slowmode in current channel",
+    "default_member_permissions": "16",
+    "type": 1
+  },
+  {
+    "options": [
+      {
+        "type": 3,
+        "name": "message",
+        "description": "Announcement content",
+        "required": true,
+        "max_length": 2000
+      },
+      {
+        "type": 3,
+        "name": "title",
+        "description": "Custom heading",
+        "required": false,
+        "max_length": 100
+      },
+      {
+        "channel_types": [
+          0,
+          5
+        ],
+        "name": "channel",
+        "description": "Channel to send to",
+        "required": false,
+        "type": 7
+      }
+    ],
+    "name": "announce",
+    "description": "Send an announcement card",
+    "default_member_permissions": "8192",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "cat",
+    "description": "Shows a random cat image",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "dog",
+    "description": "Shows a random dog image",
+    "type": 1
+  },
+  {
+    "options": [],
+    "name": "rat",
+    "description": "Shows a random rat image",
+    "type": 1
+  }
+]
