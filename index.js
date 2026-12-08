@@ -1620,7 +1620,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
 process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e));
 process.on('uncaughtException', (e) => console.error('Uncaught exception:', e));
 
-const healthServer = require('./health').startHealthServer({ env: process.env, isReady: () => client.isReady() });
+const startup = require('./startup').createStartup({ client, token: process.env.TOKEN });
+const healthServer = require('./health').startHealthServer({ env: process.env, isReady: () => client.isReady(), getStatus: () => startup.status });
 healthServer?.on('error', (error) => {
   console.error('Health server failed:', error.message);
   process.exit(1);
@@ -1630,6 +1631,7 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  startup.stop();
   client.destroy();
   if (!healthServer) return process.exit(0);
   healthServer.close(() => process.exit(0));
@@ -1638,9 +1640,5 @@ function shutdown() {
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 
-require('./connection').installConnectionDiagnostics(client);
-client.login(process.env.TOKEN?.trim()).catch((error) => {
-  console.error('Discord login failed:', error.message);
-  client.destroy();
-  process.exit(1);
-});
+require('./connection').installConnectionDiagnostics(client, { getStatus: () => startup.status });
+void startup.start();

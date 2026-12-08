@@ -151,7 +151,7 @@ UptimeRobot Free currently checks every five minutes. These checks do not provid
 a guaranteed uptime SLA, persistent storage, or extra Render instance hours.
 
 VERIFICATION
-25 tests pass locally, covering health HTTP responses, Discord readiness transitions,
+38 tests pass locally, covering health HTTP responses, Discord readiness transitions,
 all original command definitions, the new commands, UI, interaction flows and JSON
 recovery. No live Discord login, GitHub push, Render deploy or UptimeRobot monitor
 has been performed from this chat.
@@ -171,3 +171,39 @@ After 60 seconds without readiness, it logs a warning instead of restarting
 repeatedly. HTTP 401 points to authentication, 429 to a rate limit, and gateway
 4014 to disallowed intents. A rate limit is not repaired by installing UptimeRobot.
 Share only the [Discord] / [Discord HTTP] lines when investigating a stalled login.
+
+STARTUP AND RETRY BUILD — VERSION 2
+Upload all extracted source files, especially startup.js, health.js, connection.js,
+index.js and package.json. Keep tests/ as a folder. Keep your existing TOKEN and
+CLIENT_ID in Render Environment. This source does not need Railway.
+
+The bot checks Discord's authenticated /gateway/bot endpoint before SDK login.
+Requests time out after 15 seconds. HTTP 429 uses the longest applicable delay
+from Retry-After, JSON retry_after or X-RateLimit-Reset-After. An HTTP-date retry
+header is supported. If no delay is supplied, a local backoff of 1, 2, 4, 8 and
+then at most 15 minutes between attempts is used. This is a retry schedule, NOT
+an estimate of when a host restriction expires. Server-provided longer delays
+are respected. Successful probes with exhausted route quota wait before login.
+Exhausted gateway session quotas wait for reset_after. HTTP 401/403 stops startup
+requests and leaves diagnostics available rather than repeatedly sending invalid
+requests. Network/5xx failures back off. Raw response bodies and tokens are not
+printed. Gateway login still uses the supported discord.js client.
+
+Open https://YOUR-SERVICE.onrender.com/statusz after deploying:
+  phase: checking_api — performing a bounded Discord request
+  phase: rate_limited — waiting before another request after HTTP 429
+  phase: retrying — backing off after network/server/quota problems
+  phase: connecting — Discord API check passed; gateway login is in progress
+  phase: online — Discord client is ready
+  phase: reconnecting — a previously ready client has disconnected
+  phase: configuration_error — check the reason field and startup logs
+retry_in_seconds is the next-attempt countdown, not a guarantee of access.
+last_http_status shows the most recent API check result.
+Use /healthz for Render's health check and /readyz to monitor Discord readiness.
+
+38 tests pass locally, including JSON and HTML 429 handling, fractional/date
+retry delays, backoff, timeout/network failures, exhausted session/route quotas,
+authentication failures, safe status responses and cancellation. Tests simulate
+Discord responses; they do not validate access from your Render outbound IP.
+This build cannot lift an external Discord/Cloudflare restriction and has not
+been deployed to your account. Existing Render Free storage limitations remain.

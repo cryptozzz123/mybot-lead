@@ -32,6 +32,7 @@ function loadBot() {
     if (name === 'discord.js') return { ...discord, Client: OfflineClient };
     if (name === './watchers') return load('watchers.js');
     if (name === './connection') return { installConnectionDiagnostics() {} };
+    if (name === './startup') return { createStartup: () => ({ status: { phase: 'starting' }, start: async () => true, stop() {} }) };
     return localRequire(name);
   };
   const bot = load('index.js', `\nmodule.exports = {

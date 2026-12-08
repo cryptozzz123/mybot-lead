@@ -54,3 +54,15 @@ test('health server handles unavailable clients and validates port configuration
     assert.throws(() => startHealthServer({ env: { PORT }, isReady: () => true }), /PORT must/);
   }
 });
+
+test('public startup status reports safe progress and strips arbitrary fields', async t => {
+  const server = createHealthServer({ isReady: () => false, getStatus: () => ({ phase: 'rate_limited', reason: 'discord_http_429', lastHttpStatus: 429, retryAt: Date.now() + 120000, token: 'DO_NOT_EXPOSE', rawResponse: 'DO_NOT_EXPOSE' }) });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/statusz`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.phase, 'rate_limited'); assert.equal(body.last_http_status, 429);
+  assert.ok(body.retry_in_seconds >= 119 && body.retry_in_seconds <= 120);
+  assert.doesNotMatch(JSON.stringify(body), /DO_NOT_EXPOSE/);
+});

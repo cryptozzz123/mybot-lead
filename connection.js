@@ -1,8 +1,13 @@
 // Log connection milestones, never raw debug strings, HTTP headers or payloads.
-function installConnectionDiagnostics(client, { logger = console, schedule = setTimeout, cancel = clearTimeout } = {}) {
+function installConnectionDiagnostics(client, { logger = console, schedule = setTimeout, cancel = clearTimeout, getStatus = () => ({}) } = {}) {
   logger.log('[Discord] Starting connection.');
   const pending = schedule(() => {
-    if (!client.isReady()) logger.warn('[Discord] Still not connected after 60 seconds. Check the HTTP/gateway messages above; UptimeRobot is not required for login.');
+    if (client.isReady()) return;
+    let state = {};
+    try { state = getStatus(); } catch { /* Keep diagnostics available. */ }
+    const phase = /^[a-z_]{1,30}$/.test(state.phase ?? '') ? state.phase : 'starting';
+    const remaining = Number.isFinite(state.retryAt) ? Math.max(0, Math.ceil((state.retryAt - Date.now()) / 1000)) : null;
+    logger.warn(`[Discord] Connection pending; phase ${phase}${remaining === null ? '' : `, retry in ${remaining} seconds`}. Open /statusz for current progress.`);
   }, 60000);
   pending.unref?.();
   client.once('clientReady', () => cancel(pending));

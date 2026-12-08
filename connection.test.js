@@ -22,6 +22,6 @@ test('diagnostics explain gateway and HTTP failures without exposing debug data'
   assert.match(output, /Gateway configuration received/);
   assert.match(output, /Status 429/); assert.match(output, /120 seconds/);
   assert.match(output, /Server Members Intent/); assert.match(output, /ECONNRESET/);
-  assert.match(output, /Still not connected/); assert.match(output, /Authentication rejected/);
+  assert.match(output, /Connection pending/); assert.match(output, /Authentication rejected/);
   assert.equal(cancelled, true);
 });
