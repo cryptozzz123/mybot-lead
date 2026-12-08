@@ -45,7 +45,7 @@ Tests run offline with isolated storage and mocked Discord/API interactions.
 No bot login, command registration or server posts were made during validation.
 The original command schemas are checked against the 37-command snapshot.
 All 39 handlers are checked against registration, including the new commands.
-20 offline tests pass, including publishing permissions, links and optional fixes.
+24 tests pass, including local HTTP checks, publishing permissions, links and optional fixes.
 The PNG tests inspect every pixel for grayscale, including avatar rendering.
 The preview image is a local layout approximation; Discord renders the final UI.
 Discord-provided mentions, user-supplied images, avatars in native thumbnails,
@@ -57,3 +57,10 @@ Each successful JSON save keeps the previous valid file as <filename>.bak.
 A corrupt file is recovered from that backup when possible. Without a valid
 backup, startup stops rather than overwriting the data with an empty object.
 Run a single bot instance per data directory.
+
+Render + UptimeRobot
+See RENDER-TUTORIAL.txt for the full setup. health.js enables /healthz and
+/readyz when PORT or RENDER is set. render.yaml defines a free web service.
+Render Free erases local JSON changes on restarts, deploys and spin-downs;
+DATA_DIR does not make the filesystem persistent. External durable storage
+is not configured. All hosting changes have been validated locally only.

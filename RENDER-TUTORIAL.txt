@@ -1,0 +1,165 @@
+RENDER + UPTIMEROBOT — FULL SETUP
+Checked December 8, 2026
+
+This package includes the complete 39-command bot, a public health endpoint,
+render.yaml, .gitignore, and .env.example. No extra npm dependency is required.
+The source is ready; nothing has been deployed to your accounts.
+
+READ THIS FIRST
+Render Free has an ephemeral filesystem. Your current bot saves its configuration,
+warnings, polls, giveaways and watcher state in JSON files. These changes are lost
+when Render restarts, redeploys or spins down the service. Setting DATA_DIR changes
+the location only; it does NOT make that location persistent. UptimeRobot does not
+solve data persistence. An external database integration is needed for durability
+on Render Free; this package does not include one. Keep backups of existing data.
+Render Free is best-effort hosting, not guaranteed uninterrupted 24/7 uptime.
+
+1. SAVE YOUR EXISTING RAILWAY DATA
+If your Railway files/volume are still accessible, back up warnings.json,
+giveaways.json, polls.json, honeypot.json, verification.json, welcomer.json,
+watch.json and state.json. Keep those backups privately on your computer.
+The archive excludes all live data and credentials. Moving source code does not
+automatically move Railway's data volume to Render.
+Do not delete the old Railway service or volume while you still need its data.
+
+2. UPDATE YOUR GITHUB REPOSITORY
+Extract mybot-render.zip. In the GitHub repository already containing your bot,
+upload/replace the extracted files at the same level as package.json and index.js.
+Use Add file -> Upload files, drag the extracted contents into GitHub, then Commit.
+Do not upload the ZIP itself as a substitute for the extracted files.
+Keep the tests/ folder intact, including commands.json.
+Make sure health.js, publishing.js, storage.js, ui.js and render.yaml are present.
+Do not upload .env, node_modules or your live JSON files. The supplied .gitignore
+helps with Git commits, but does not remove secrets that are already tracked.
+If an actual bot token has ever been committed publicly, reset it in Discord's
+Developer Portal and use the new token in Render.
+
+3. CREATE ONE RENDER WEB SERVICE
+Go to https://dashboard.render.com/ and sign in with GitHub.
+Choose New -> Web Service -> connect your bot repository.
+Choose the branch containing the updated code.
+Use these settings:
+  Name: any available name, e.g. lunyx-bot
+  Language/runtime: Node
+  Root directory: blank if package.json is at repository root
+  Build command: npm ci && npm run check
+  Start command: npm start
+  Instance type: Free
+  Health check path: /healthz
+If the bot lives in a repository subfolder, select that folder as Root Directory.
+Do not choose Static Site, Background Worker, a disk, or a paid instance for this
+free web-service setup. Do not create a second instance of the same bot.
+
+Alternative: New -> Blueprint -> select the repository -> apply render.yaml.
+The Blueprint specifies the same free service and prompts for TOKEN and CLIENT_ID.
+Choose either the manual Web Service flow OR the Blueprint flow, not both.
+
+4. ADD ENVIRONMENT VARIABLES
+In the creation form's Environment section, or the service's Environment tab:
+  TOKEN       your existing Discord bot token
+  CLIENT_ID   your bot's Application ID
+  NODE_VERSION 24
+  NODE_ENV    production
+  DATA_DIR    ./data
+Keep token values private; do not paste them into logs, a monitor URL or GitHub.
+Do not include literal quote characters around the values in the dashboard.
+Render supplies PORT automatically. The bot listens on 0.0.0.0 at that port.
+Do not copy Railway's /data setting as if it were a mounted Render disk.
+No UptimeRobot API key or GUILD_ID is needed for this setup.
+
+5. CHECK DISCORD'S INTENT AND DEPLOY
+In https://discord.com/developers/applications select your existing application.
+Under Bot -> Privileged Gateway Intents, enable Server Members Intent; the bot's
+welcomer requires it. Save any changes. Keep the existing bot invitation and roles.
+Stop any remaining Railway/local instance of the same bot before starting Render.
+Click Deploy Web Service. Open Render's Logs.
+Successful startup includes:
+  Health server listening on port ...
+  Online as ...
+  Registering 39 global slash commands...
+  Done.
+Global commands register automatically after Discord connects. No separate deploy.js
+start command is needed. Keep the start command as npm start.
+
+6. TEST YOUR PUBLIC URL BEFORE ADDING A MONITOR
+Copy the actual HTTPS URL Render assigns, for example:
+  https://YOUR-SERVICE.onrender.com
+YOUR-SERVICE is a placeholder: replace it with your real Render service hostname.
+Open:
+  https://YOUR-SERVICE.onrender.com/healthz
+Expected HTTP 200 response: {"status":"ok"}
+Then open:
+  https://YOUR-SERVICE.onrender.com/readyz
+Expected HTTP 200 response when connected: {"status":"online"}
+HTTP 503 with {"status":"discord_unavailable"} means the web server is running
+but the Discord client is not ready. It is expected briefly during startup or
+reconnection. A persistent 503 means check Render's Discord/login logs.
+The root URL / is also a simple liveness response; it does not prove Discord works.
+Finally run /ping and /help inside Discord.
+
+7. CREATE THE UPTIMEROBOT MONITOR
+Go to https://dashboard.uptimerobot.com/ and create/sign in to a free account.
+Choose Add New Monitor (or New Monitor).
+  Monitor type: HTTP(s) / Website
+  Name: Lunyx Discord Bot
+  URL: https://YOUR-SERVICE.onrender.com/readyz
+  Method: GET (default, if shown)
+  Interval: 5 minutes
+  Alerts: select your verified email/contact
+  Expected successful status: HTTP 200 (if the option is shown)
+Create/save the monitor. Wait for its first check; it should report UP once the
+bot has connected to Discord. Keep the monitor active.
+Use the HTTPS onrender.com address, not a Discord invite, repository URL, localhost,
+private IP address, or /robots.txt. Do not put a token in the URL.
+The monitor checks Discord readiness and sends regular HTTP traffic. It can help
+avoid idle spin-down, but cannot prevent hosting restarts, suspension or quota
+exhaustion. UptimeRobot sends alerts; it does not repair a bad bot token or deploy.
+
+8. UPDATING THE BOT LATER
+Push updated source files to the same linked GitHub branch. With Render autodeploy
+enabled, Render builds and deploys them. Each deployment can erase local JSON data.
+Keep only one active bot instance. After deployment check /readyz, then /ping.
+
+TROUBLESHOOTING
+- No open ports: check health.js was uploaded and start command is npm start.
+  Render must see the process listening on 0.0.0.0 at PORT.
+- npm ci fails: upload the matching package.json and package-lock.json from this
+  package. Do not upload Windows node_modules to Linux.
+- Cannot find module: upload every source module, including health.js,
+  publishing.js, ui.js and storage.js.
+- Invalid token / login failed: recheck TOKEN without quotes or spaces; save it
+  in Render Environment and redeploy. Never share the token for troubleshooting.
+- Disallowed intents / 4014: enable Server Members Intent for the application.
+- Missing commands: look for command registration errors; check CLIENT_ID matches
+  the same application as TOKEN. Refresh/reopen Discord after registration succeeds.
+- Missing permissions: keep the bot's server/channel permissions and role hierarchy
+  suitable for the commands you use. New publishing commands need Manage Messages.
+- UptimeRobot DOWN: open /readyz yourself and inspect Render's Logs; distinguish
+  Discord disconnection (503), cold starts, a stopped service and an incorrect URL.
+- Settings disappeared: local JSON data was reset by the ephemeral filesystem.
+  A five-minute monitor and a DATA_DIR value cannot restore it.
+- Duplicate posts: stop the old Railway/local instance and check that you did not
+  create the Render service twice.
+
+FREE-PLAN LIMITS
+Render currently grants 750 free instance hours per workspace per calendar month,
+shared between free web services. One service running all month consumes between
+672 and 744 hours. Other services in the workspace also consume that allowance.
+There are separate bandwidth/build limits. Render may restart free services and
+can suspend them for exhausted allowances or unusually high outbound traffic.
+UptimeRobot Free currently checks every five minutes. These checks do not provide
+a guaranteed uptime SLA, persistent storage, or extra Render instance hours.
+
+VERIFICATION
+24 tests pass locally, covering health HTTP responses, Discord readiness transitions,
+all original command definitions, the new commands, UI, interaction flows and JSON
+recovery. No live Discord login, GitHub push, Render deploy or UptimeRobot monitor
+has been performed from this chat.
+
+OFFICIAL REFERENCES
+https://render.com/docs/web-services
+https://render.com/docs/free
+https://render.com/docs/node-version
+https://render.com/docs/blueprint-spec
+https://help.uptimerobot.com/en/articles/11358364-how-to-create-your-first-monitor-on-uptimerobot-quick-setup-guide
+https://uptimerobot.com/free-uptime-monitoring/

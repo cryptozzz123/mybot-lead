@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: lunyx-bot
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run check
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: ./data
+      - key: TOKEN
+        sync: false
+      - key: CLIENT_ID
+        sync: false
