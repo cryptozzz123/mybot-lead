@@ -31,6 +31,7 @@ function loadBot() {
     if (name === 'dotenv') return { config() {} };
     if (name === 'discord.js') return { ...discord, Client: OfflineClient };
     if (name === './watchers') return load('watchers.js');
+    if (name === './connection') return { installConnectionDiagnostics() {} };
     return localRequire(name);
   };
   const bot = load('index.js', `\nmodule.exports = {
