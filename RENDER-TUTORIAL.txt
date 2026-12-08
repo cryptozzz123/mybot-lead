@@ -151,7 +151,7 @@ UptimeRobot Free currently checks every five minutes. These checks do not provid
 a guaranteed uptime SLA, persistent storage, or extra Render instance hours.
 
 VERIFICATION
-24 tests pass locally, covering health HTTP responses, Discord readiness transitions,
+25 tests pass locally, covering health HTTP responses, Discord readiness transitions,
 all original command definitions, the new commands, UI, interaction flows and JSON
 recovery. No live Discord login, GitHub push, Render deploy or UptimeRobot monitor
 has been performed from this chat.
@@ -163,3 +163,11 @@ https://render.com/docs/node-version
 https://render.com/docs/blueprint-spec
 https://help.uptimerobot.com/en/articles/11358364-how-to-create-your-first-monitor-on-uptimerobot-quick-setup-guide
 https://uptimerobot.com/free-uptime-monitoring/
+
+CONNECTION DIAGNOSTICS
+connection.js logs safe Discord connection milestones and HTTP status codes.
+It never prints raw debug strings, request headers, response bodies or tokens.
+After 60 seconds without readiness, it logs a warning instead of restarting
+repeatedly. HTTP 401 points to authentication, 429 to a rate limit, and gateway
+4014 to disallowed intents. A rate limit is not repaired by installing UptimeRobot.
+Share only the [Discord] / [Discord HTTP] lines when investigating a stalled login.

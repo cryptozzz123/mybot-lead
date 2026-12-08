@@ -1638,7 +1638,8 @@ function shutdown() {
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 
-client.login(process.env.TOKEN).catch((error) => {
+require('./connection').installConnectionDiagnostics(client);
+client.login(process.env.TOKEN?.trim()).catch((error) => {
   console.error('Discord login failed:', error.message);
   client.destroy();
   process.exit(1);

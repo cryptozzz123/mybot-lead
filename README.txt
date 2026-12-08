@@ -45,7 +45,7 @@ Tests run offline with isolated storage and mocked Discord/API interactions.
 No bot login, command registration or server posts were made during validation.
 The original command schemas are checked against the 37-command snapshot.
 All 39 handlers are checked against registration, including the new commands.
-24 tests pass, including local HTTP checks, publishing permissions, links and optional fixes.
+25 tests pass, including local HTTP checks, publishing permissions, links and optional fixes.
 The PNG tests inspect every pixel for grayscale, including avatar rendering.
 The preview image is a local layout approximation; Discord renders the final UI.
 Discord-provided mentions, user-supplied images, avatars in native thumbnails,
