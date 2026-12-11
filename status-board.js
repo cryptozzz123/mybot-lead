@@ -49,11 +49,20 @@ function buildStatus(values, now = Date.now()) {
   });
 }
 
-function statusBanner() {
-  let buffer;
-  try { buffer = fs.readFileSync(STATUS_BANNER_PATH); }
-  catch { throw new Error('The status banner is missing. Upload assets/lunyx-status.png with the bot and deploy again.'); }
-  return new AttachmentBuilder(buffer, { name: 'lunyx-status.png', description: 'Lunyx Hub script status banner' });
+function statusBanner(readFile = fs.readFileSync) {
+  // Browser uploads can flatten the assets directory into the project root.
+  const candidates = [STATUS_BANNER_PATH, path.join(__dirname, 'lunyx-status.png')];
+  for (const candidate of candidates) {
+    try {
+      const buffer = readFile(candidate);
+      return new AttachmentBuilder(buffer, { name: 'lunyx-status.png', description: 'Lunyx Hub script status banner' });
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+        throw new Error('The status banner could not be read. Check the deployed image file’s permissions.');
+      }
+    }
+  }
+  throw new Error('The status banner is missing. Upload lunyx-status.png next to index.js or inside assets/, then deploy again.');
 }
 
 module.exports = { SCRIPTS, STATES, STATUS_BANNER_PATH, buildStatusCommand, buildStatus, statusBanner };
