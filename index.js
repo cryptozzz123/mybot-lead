@@ -286,33 +286,13 @@ function buildBotInfo() {
   });
 }
 
-// ---------- script status ----------
-
-const STATUS_CHANNELS = [
-  ['', 'Loader', '1574996178079055882'],
-  ['', 'One Tap', '1574995696317235211'],
-  ['', 'Hide and Seek', '1574996008910463056'],
-  ['', 'Troll is a pinning tower 2', '1574996135058341979'],
-  ['', 'Throw Food For Brainrots', '1575741262315913246'],
-];
-
-function buildStatus() {
-  return card({
-    tag: 'Script status',
-    title: 'Script status',
-    body: 'Tap a channel below to check the latest status.',
-    blocks: [STATUS_CHANNELS.map(([, name, id]) => `**${name}**  <#${id}>`).join('\n')],
-    footer: `${STATUS_CHANNELS.length} status channels`,
-  });
-}
-
 // ---------- help ----------
 
 const HELP = {
   utility: ['Utility', [
     ['/ping', 'Bot and gateway latency'], ['/server', 'Server overview'], ['/userinfo', 'Profile of a member'],
     ['/avatar', 'Full-size avatar with download links'], ['/botinfo', 'Bot stats'], ['/uptime', 'How long the bot has been up'],
-    ['/help', 'This menu'], ['/status', 'Status channels for every script'],
+    ['/help', 'This menu'], ['/status', 'Publish all six script statuses with the Lunyx banner'],
   ]],
   roblox: ['Roblox', [
     ['/check', 'Full status report for one exploit'], ['/exploits', 'Status overview of every tracked exploit'],
@@ -657,7 +637,6 @@ const commands = {
 
   async help(i) { return send(i, buildHelp('overview'), { ephemeral: true }); },
 
-  async status(i) { return send(i, buildStatus()); },
 
   // ===== Roblox / WEAO =====
   async 'roblox-version'(i) {

@@ -22,7 +22,7 @@ test('new slash command options and permissions match the requested interface', 
   let commands;
   class REST { setToken() { return this; } async put(route, p) { commands = p.body; } }
   vm.runInNewContext(fs.readFileSync(path.join(root, 'deploy.js'), 'utf8'), {
-    require: n => n === 'dotenv' ? { config() {} } : { ...discord, REST },
+    require: n => n === 'dotenv' ? { config() {} } : n === './status-board' ? require('../status-board') : { ...discord, REST },
     process: { env: {} }, console: { log() {}, error(e) { throw e; } },
   });
   const supported = commands.find(c => c.name === 'supported-list');

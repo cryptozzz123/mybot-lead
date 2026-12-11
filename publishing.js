@@ -1,5 +1,6 @@
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const { card } = require('./ui');
+const { SCRIPTS, buildStatus, statusBanner } = require('./status-board');
 
 // Names, notes and destinations supplied by the server owner.
 const SUPPORTED_EXECUTORS = [
@@ -47,7 +48,7 @@ function updateLogCard({ version, game, changelogs, fixes, author, now = Date.no
 }
 
 function createPublishingCommands({ send, fail, V2, EPHEMERAL, NO_PINGS }) {
-  async function publish(i, channel, build) {
+  async function publish(i, channel, build, { withBanner = false } = {}) {
     if (!i.inGuild()) return fail(i, 'This command only works in a server.');
     if (!i.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) return fail(i, 'You need **Manage Messages** to publish server posts.');
     await i.deferReply({ flags: EPHEMERAL });
@@ -56,18 +57,25 @@ function createPublishingCommands({ send, fail, V2, EPHEMERAL, NO_PINGS }) {
     }
     const me = await i.guild.members.fetchMe();
     const permissions = channel.permissionsFor(me);
-    const missing = [[PermissionFlagsBits.ViewChannel, 'View Channel'], [PermissionFlagsBits.SendMessages, 'Send Messages']]
+    const required = [[PermissionFlagsBits.ViewChannel, 'View Channel'], [PermissionFlagsBits.SendMessages, 'Send Messages']];
+    if (withBanner) required.push([PermissionFlagsBits.AttachFiles, 'Attach Files']);
+    const missing = required
       .filter(([flag]) => !permissions?.has(flag)).map(([, name]) => name);
     if (missing.length) return fail(i, `I need **${missing.join(' and ')}** in ${channel}.`);
-    let post;
-    try { post = build(); }
+    let post, files;
+    try { post = build(); files = withBanner ? [statusBanner()] : []; }
     catch (error) { return fail(i, error.message); }
     let message;
-    try { message = await channel.send({ components: [post], flags: V2, allowedMentions: NO_PINGS }); }
+    try { message = await channel.send({ components: [post], files, flags: V2, allowedMentions: NO_PINGS }); }
     catch { return fail(i, `I couldn’t post in ${channel}. Check my channel permissions and try again.`); }
     return send(i, card({ title: 'Posted', body: `Sent to ${channel}.`, buttons: [{ label: 'View post', url: message.url }] }), { ephemeral: true });
   }
   return {
+    async status(i) {
+      return publish(i, i.options.getChannel('channel'), () => buildStatus(
+        Object.fromEntries(SCRIPTS.map(([key]) => [key, i.options.getString(key)])),
+      ), { withBanner: true });
+    },
     async 'supported-list'(i) { return publish(i, i.options.getChannel('channel'), supportedListCard); },
     async 'update-log'(i) {
       return publish(i, i.channel, () => updateLogCard({

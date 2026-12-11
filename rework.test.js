@@ -31,17 +31,17 @@ function checkCard(c) {
   return data;
 }
 
-test('all 37 command schemas and handlers are preserved', async t => {
+test('all unchanged command schemas are preserved and all 39 handlers are registered', async t => {
   const h = loadBot(); t.after(h.cleanup);
   let registered;
   class REST { setToken() { return this; } async put(route, payload) { registered = payload.body; } }
   vm.runInNewContext(fs.readFileSync(path.join(root, 'deploy.js'), 'utf8'), {
-    require: name => name === 'dotenv' ? { config() {} } : { ...discord, REST },
+    require: name => name === 'dotenv' ? { config() {} } : name === './status-board' ? require('../status-board') : { ...discord, REST },
     process: { env: {} }, console: { log() {}, error(e) { throw e; } },
   });
   const expected = require('./commands.json');
   const actual = JSON.parse(JSON.stringify(registered));
-  assert.deepEqual(actual.filter(c => expected.some(e => e.name === c.name)), expected);
+  assert.deepEqual(actual.filter(c => c.name !== 'status' && expected.some(e => e.name === c.name)), expected.filter(c => c.name !== 'status'));
   assert.equal(expected.length, 37);
   assert.equal(actual.length, 39);
   assert.deepEqual(Object.keys(h.bot.commands).sort(), actual.map(c => c.name).sort());
@@ -95,7 +95,7 @@ test('polls, results, giveaways and static cards serialize correctly', t => {
   assert.match(content(b.renderPoll({ ...samplePoll, ended: true })), /Winner/);
   assert.match(content(b.renderPollResults({ ...samplePoll, votes: {} })), /Nobody voted/);
   assert.match(content(b.renderPollResults({ ...samplePoll, votes: { one: 0, two: 1 } })), /tie/);
-  for (const builder of ['buildStatus', 'buildBotInfo', 'buildVerifyPanel']) checkCard(b[builder]());
+  for (const builder of ['buildBotInfo', 'buildVerifyPanel']) checkCard(b[builder]());
   checkCard(b.buildHoneypotWarning(10));
   const user = { id: '1', username: 'Alex', displayAvatarURL: () => 'https://example.com/avatar.png' };
   checkCard(b.buildWarnings('g', user, 'owner'));

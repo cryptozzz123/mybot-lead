@@ -1,7 +1,52 @@
+STATUS COMMAND UPDATE — DECEMBER 11, 2026
+
+/status channel:#script-status loader:true has:true tiapt:soon onet:main tffa:false snfa:soon
+
+channel and all six script values are required. Script mapping:
+  loader  Loader
+  has     Hide and Seek Extreme
+  tiapt   Troll is a pinning tower 2
+  onet    One Tap
+  tffa    Throw Food For Animals
+  snfa    Snipe For Animals
+
+Every script accepts these string choices:
+  true   Working
+  false  Down / Not Working
+  soon   Coming Soon
+  main   Maintenance / Releasing Soon
+
+snfa is the added sixth option for the Snipe For Animals script in your list.
+The message posts to the selected text/announcement channel. Each invocation
+posts a new board. This publishes the staff-supplied statuses; it does not probe
+or execute scripts to infer their current availability.
+
+The supplied original banner is included unchanged as assets/lunyx-status.png.
+The surrounding card has no accent stripe or colored status emoji. The banner
+retains its original purple details as supplied. The card shows all six script
+names, individual statuses, a count summary and the update time.
+
+Usage requires Manage Messages. The bot needs View Channel, Send Messages and
+Attach Files in the destination channel. Success is confirmed privately with a
+link to the published board; mentions are disabled.
+
+To deploy: upload the extracted archive contents to the same GitHub branch,
+keeping assets/ and tests/ as folders. Include status-board.js, publishing.js,
+index.js, deploy.js, package.json and assets/lunyx-status.png. Keep your Render
+environment settings. Redeploy once. Command registration runs on startup;
+refresh Discord if it still displays the old /status interface.
+
+Validation: 45 tests passed locally, including all four values for all six
+scripts, command choices, channel permissions, the attached PNG, user access,
+send errors, unchanged command definitions and all prior behavior tests.
+No live server post or Render deployment was made from this chat.
+The preview is a local layout approximation; Discord controls final rendering.
+
 MYBOT — UI REWORK
 
 The working bot in C:\Users\LENOVO\Documents\mybot has been updated.
-All 37 original slash commands, options, choices and default permissions are preserved.
+All original command names remain available. /status has the new interface below;
+other original command definitions are preserved.
 Two publishing commands have been added, bringing the total to 39.
 
 New publishing commands
@@ -45,7 +90,7 @@ Tests run offline with isolated storage and mocked Discord/API interactions.
 No bot login, command registration or server posts were made during validation.
 The original command schemas are checked against the 37-command snapshot.
 All 39 handlers are checked against registration, including the new commands.
-38 tests pass, including local HTTP checks, publishing permissions, links and optional fixes.
+45 tests pass, including local HTTP checks, publishing permissions, links and optional fixes.
 The PNG tests inspect every pixel for grayscale, including avatar rendering.
 The preview image is a local layout approximation; Discord renders the final UI.
 Discord-provided mentions, user-supplied images, avatars in native thumbnails,

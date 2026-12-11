@@ -18,7 +18,7 @@ const commands = [
     .addUserOption(o => o.setName('user').setDescription('User').setRequired(false)),
   new SlashCommandBuilder().setName('botinfo').setDescription('Shows info about the bot'),
   new SlashCommandBuilder().setName('uptime').setDescription('Shows how long the bot has been running'),
-  new SlashCommandBuilder().setName('status').setDescription('Find the status channel for every script'),
+  require('./status-board').buildStatusCommand(),
 
   // ----- Roblox -----
   new SlashCommandBuilder().setName('roblox-version').setDescription('Shows current Roblox version hash via WEAO'),

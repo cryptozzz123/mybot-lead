@@ -37,7 +37,7 @@ function loadBot() {
   };
   const bot = load('index.js', `\nmodule.exports = {
     commands, HELP, client, send, onButton, parseDuration, latency, confirm,
-    buildHelp, buildStatus, buildBotInfo, buildWarnings, buildCheck,
+    buildHelp, buildBotInfo, buildWarnings, buildCheck,
     buildRobloxVersion, buildExploits, buildAnimal, buildCompare, buildScriptCard,
     buildVerifyPanel, buildHoneypotWarning, renderPoll, renderPollResults,
     renderGiveaway, sendWelcome, polls, giveaways, warnings, watchers,
